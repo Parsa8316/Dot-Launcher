@@ -1,0 +1,51 @@
+<resources>
+    <string name="app_name">Dot Home</string>
+    <string name="home_apps_drawer_label">APPS</string>
+    <string name="home_swipe_up_hint">SWIPE UP FOR ALL APPS</string>
+    <string name="home_favorites_header">FAVORITES</string>
+    <string name="home_pin_more_hint">LONG-PRESS ANY APP IN DRAWER TO PIN</string>
+    <string name="home_open_settings_cd">Open launcher settings</string>
+    <string name="home_open_drawer_cd">Open app drawer</string>
+    <string name="home_battery_charging_suffix">CHG</string>
+    <string name="home_battery_full_suffix">MAX</string>
+    <string name="home_battery_cd">Battery %1$d percent</string>
+    <string name="home_battery_charging_cd">Battery %1$d percent, charging</string>
+
+    <string name="drawer_title">ALL APPS</string>
+    <string name="drawer_back_cd">Return to home screen</string>
+    <string name="drawer_search_placeholder">SEARCH APPS...</string>
+    <string name="drawer_clear_search_cd">Clear search query</string>
+    <string name="drawer_auto_focus_cd">Toggle auto-focus search</string>
+    <string name="drawer_pinned_badge">PIN</string>
+    <string name="drawer_filter_prefix">FILTER:</string>
+    <string name="drawer_clear_filter_cd">Clear letter filter</string>
+    <string name="drawer_empty_search">NO APPS MATCH YOUR FILTER</string>
+    <string name="drawer_empty_apps">NO LAUNCHABLE APPS FOUND</string>
+    <string name="drawer_reset_filters">RESET</string>
+    <string name="drawer_loading">INDEXING APPS...</string>
+
+    <string name="action_pin_to_home">PIN TO HOME SCREEN</string>
+    <string name="action_unpin_from_home">UNPIN FROM HOME SCREEN</string>
+    <string name="action_open_app_info">APP INFO</string>
+    <string name="action_move_up">MOVE UP IN FAVORITES</string>
+    <string name="action_move_down">MOVE DOWN IN FAVORITES</string>
+    <string name="action_slots_full">HOME FAVORITES FULL (6/6). UNPIN ONE FIRST.</string>
+
+    <string name="settings_title">DOT HOME // CONFIG</string>
+    <string name="settings_shortcut_style_title">HOME SHORTCUT STYLE</string>
+    <string name="settings_shortcut_style_text">TEXT</string>
+    <string name="settings_shortcut_style_icon">MONO ICON</string>
+    <string name="settings_auto_focus_title">AUTO-FOCUS DRAWER SEARCH</string>
+    <string name="settings_auto_focus_subtitle">Open keyboard immediately on drawer launch</string>
+    <string name="settings_24h_clock_title">24-HOUR CLOCK</string>
+    <string name="settings_24h_clock_subtitle">Display minimalist 24h dot-matrix time</string>
+    <string name="settings_mono_drawer_title">MONOCHROME DRAWER ICONS</string>
+    <string name="settings_mono_drawer_subtitle">Desaturate app icons for AMOLED clarity</string>
+    <string name="settings_default_home_button">SET AS DEFAULT HOME APP</string>
+    <string name="settings_telemetry_format">CACHED: %1$d APPS // PASSIVE ZERO-POLL</string>
+    <string name="settings_close_cd">Close settings</string>
+
+    <string name="error_launch_failed">Unable to launch %1$s</string>
+    <string name="error_app_info_failed">Unable to open App Info</string>
+    <string name="error_home_settings_failed">Unable to open Home Settings</string>
+</resources>
