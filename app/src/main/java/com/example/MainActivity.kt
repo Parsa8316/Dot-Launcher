@@ -11,15 +11,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
-import com.example.ui.theme.MyApplicationTheme
+import com.example.ui.theme.DotHomeTheme
 
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
     setContent {
-      MyApplicationTheme {
-        Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
+        DotHomeTheme {
+          Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
           Greeting(name = "Android", modifier = Modifier.padding(innerPadding))
         }
       }
@@ -35,5 +35,5 @@ fun Greeting(name: String, modifier: Modifier = Modifier) {
 @Preview(showBackground = true)
 @Composable
 fun GreetingPreview() {
-  MyApplicationTheme { Greeting("Android") }
+    DotHomeTheme { Greeting("Android") }
 }
