@@ -1,0 +1,964 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Done
+import androidx.compose.material.icons.filled.Wallpaper
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.model.AppInfo
+import com.example.model.BatteryState
+import com.example.model.ClockState
+import com.example.model.LauncherPreferences
+import com.example.model.LauncherUiState
+import com.example.ui.components.ActionSheetRow
+import com.example.ui.components.DotIconButton
+import com.example.ui.components.DotPatternDivider
+import com.example.ui.components.DotSegmentedSelector
+import com.example.ui.components.DotToggleRow
+import com.example.ui.components.LauncherAppTile
+import com.example.ui.components.launcherHomeGestures
+import com.example.ui.components.toBadgeDp
+import kotlin.math.roundToInt
+
+@Composable
+fun HomeScreen(
+    uiState: LauncherUiState,
+    homeApps: List<AppInfo>,
+    dockApps: List<AppInfo>,
+    getCachedIcon: (String) -> ImageBitmap?,
+    loadIcon: suspend (AppInfo) -> ImageBitmap?,
+    onAppTap: (AppInfo) -> Unit,
+    onAppLongPress: (AppInfo) -> Unit,
+    onClockTap: () -> Unit,
+    onSwipeUp: () -> Unit,
+    onSwipeDown: () -> Unit,
+    onOpenDrawer: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenCustomize: () -> Unit,
+    onDismissCustomize: () -> Unit,
+    onSetEditMode: (Boolean) -> Unit,
+    onReorderHomeApps: (Int, Int) -> Unit,
+    onRemoveFromHome: (AppInfo) -> Unit,
+    onRequestDefaultLauncher: () -> Unit,
+    onDismissDefaultBanner: () -> Unit,
+    onSetHomeColumns: (Int) -> Unit,
+    onSetShowClock: (Boolean) -> Unit,
+    onSetShowDate: (Boolean) -> Unit,
+    onSetShowWallpaper: (Boolean) -> Unit,
+    onSetMonochromeIcons: (Boolean) -> Unit,
+    onOpenWallpaperPicker: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val prefs = uiState.preferences
+    val density = LocalDensity.current
+    val swipeThresholdPx = with(density) { 64.dp.toPx() }
+    val gridState = rememberLazyGridState()
+    val iconSizeDp = prefs.iconSize.toBadgeDp()
+
+    val rootBackground = if (prefs.showSystemWallpaper) {
+        MaterialTheme.colorScheme.background.copy(alpha = 0.34f)
+    } else {
+        MaterialTheme.colorScheme.background
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .background(rootBackground)
+            .launcherHomeGestures(
+                swipeThresholdPx = swipeThresholdPx,
+                onSwipeUp = onSwipeUp,
+                onSwipeDown = onSwipeDown,
+                onLongPressHome = onOpenCustomize
+            )
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .testTag("home_screen")
+    ) {
+        val isWideLayout = maxWidth > 620.dp && maxWidth > maxHeight
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = if (isWideLayout) 960.dp else 600.dp)
+                .align(Alignment.Center)
+                .padding(horizontal = 20.dp, vertical = 12.dp)
+        ) {
+            // Top Telemetry & Action Strip
+            HomeTopBar(
+                clock = uiState.clock,
+                battery = uiState.battery,
+                showDate = prefs.showDate,
+                isEditMode = uiState.isHomeEditMode,
+                onExitEditMode = { onSetEditMode(false) },
+                onCustomizeClick = onOpenCustomize,
+                onSettingsClick = onOpenSettings
+            )
+
+            // Default Launcher Banner (only shown if Dot Launcher is not yet active default Home)
+            if (!uiState.isDefaultLauncher && !uiState.defaultBannerDismissed && !uiState.isHomeEditMode) {
+                Spacer(modifier = Modifier.height(10.dp))
+                DefaultLauncherBanner(
+                    onSetDefault = onRequestDefaultLauncher,
+                    onDismiss = onDismissDefaultBanner
+                )
+            }
+
+            // Edit Mode Status Strip
+            if (uiState.isHomeEditMode) {
+                Spacer(modifier = Modifier.height(10.dp))
+                EditModeBanner(onDone = { onSetEditMode(false) })
+            }
+
+            if (isWideLayout) {
+                // Landscape / Foldable / Tablet Canonical Split: Clock left, Pinned Grid right
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (prefs.showClock) {
+                        Box(
+                            modifier = Modifier
+                                .weight(0.42f)
+                                .fillMaxHeight(),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            DotClockWidget(
+                                clock = uiState.clock,
+                                use24Hour = prefs.use24HourClock,
+                                onClick = onClockTap
+                            )
+                        }
+                    }
+
+                    HomePinnedGrid(
+                        homeApps = homeApps,
+                        columns = prefs.homeColumns,
+                        iconSizeDp = iconSizeDp,
+                        showLabels = prefs.showIconLabels,
+                        monochromeIcons = prefs.monochromeIcons,
+                        isEditMode = uiState.isHomeEditMode,
+                        gridState = gridState,
+                        getCachedIcon = getCachedIcon,
+                        loadIcon = loadIcon,
+                        onAppTap = onAppTap,
+                        onAppLongPress = onAppLongPress,
+                        onReorder = onReorderHomeApps,
+                        onRemoveFromHome = onRemoveFromHome,
+                        onAddAppClick = onOpenDrawer,
+                        modifier = Modifier
+                            .weight(if (prefs.showClock) 0.58f else 1f)
+                            .fillMaxHeight()
+                    )
+                }
+            } else {
+                // Portrait Mobile Layout
+                if (prefs.showClock) {
+                    Spacer(modifier = Modifier.height(18.dp))
+                    DotClockWidget(
+                        clock = uiState.clock,
+                        use24Hour = prefs.use24HourClock,
+                        onClick = onClockTap
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    DotPatternDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                HomePinnedGrid(
+                    homeApps = homeApps,
+                    columns = prefs.homeColumns,
+                    iconSizeDp = iconSizeDp,
+                    showLabels = prefs.showIconLabels,
+                    monochromeIcons = prefs.monochromeIcons,
+                    isEditMode = uiState.isHomeEditMode,
+                    gridState = gridState,
+                    getCachedIcon = getCachedIcon,
+                    loadIcon = loadIcon,
+                    onAppTap = onAppTap,
+                    onAppLongPress = onAppLongPress,
+                    onReorder = onReorderHomeApps,
+                    onRemoveFromHome = onRemoveFromHome,
+                    onAddAppClick = onOpenDrawer,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Favorites Dock + App Drawer Matrix Trigger
+            FavoritesDock(
+                dockApps = dockApps,
+                monochromeIcons = prefs.monochromeIcons,
+                getCachedIcon = getCachedIcon,
+                loadIcon = loadIcon,
+                onAppTap = onAppTap,
+                onAppLongPress = onAppLongPress,
+                onOpenDrawer = onOpenDrawer
+            )
+        }
+    }
+
+    if (uiState.showHomeCustomizeSheet) {
+        HomeCustomizeSheet(
+            prefs = prefs,
+            onDismiss = onDismissCustomize,
+            onRearrangeClick = { onSetEditMode(true) },
+            onSelectColumns = onSetHomeColumns,
+            onToggleClock = onSetShowClock,
+            onToggleDate = onSetShowDate,
+            onToggleWallpaper = onSetShowWallpaper,
+            onChangeWallpaper = onOpenWallpaperPicker,
+            onToggleMonochrome = onSetMonochromeIcons,
+            onOpenAllSettings = onOpenSettings
+        )
+    }
+}
+
+@Composable
+private fun HomeTopBar(
+    clock: ClockState,
+    battery: BatteryState,
+    showDate: Boolean,
+    isEditMode: Boolean,
+    onExitEditMode: () -> Unit,
+    onCustomizeClick: () -> Unit,
+    onSettingsClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        if (showDate) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    text = clock.dateLine,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("home_date_label")
+                )
+                if (battery.percentage in 0..100) {
+                    BatteryStatusPill(battery = battery)
+                }
+            }
+        } else {
+            Spacer(modifier = Modifier.weight(1f))
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            if (isEditMode) {
+                Surface(
+                    onClick = onExitEditMode,
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_edit_done_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Done,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.home_edit_done),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSecondary
+                        )
+                    }
+                }
+            } else {
+                DotIconButton(
+                    icon = Icons.Outlined.Tune,
+                    contentDescription = stringResource(R.string.home_customize_cd),
+                    onClick = onCustomizeClick,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    testTag = "home_customize_button"
+                )
+                DotIconButton(
+                    icon = Icons.Outlined.Settings,
+                    contentDescription = stringResource(R.string.home_open_settings_cd),
+                    onClick = onSettingsClick,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    testTag = "home_settings_button"
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BatteryStatusPill(battery: BatteryState) {
+    val accentColor = when {
+        battery.isCharging || battery.percentage <= 15 -> MaterialTheme.colorScheme.secondary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val cd = if (battery.isCharging) {
+        stringResource(R.string.home_battery_charging_cd, battery.percentage)
+    } else {
+        stringResource(R.string.home_battery_cd, battery.percentage)
+    }
+
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(999.dp))
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .semantics { contentDescription = cd },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(accentColor)
+        )
+        val suffix = when {
+            battery.isFull -> " ${stringResource(R.string.home_battery_full_suffix)}"
+            battery.isCharging -> " ${stringResource(R.string.home_battery_charging_suffix)}"
+            else -> ""
+        }
+        Text(
+            text = "${battery.percentage}%$suffix",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+@Composable
+private fun DefaultLauncherBanner(
+    onSetDefault: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Surface(
+        onClick = onSetDefault,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.65f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("set_default_launcher_banner")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.secondary)
+            )
+            Icon(
+                imageVector = Icons.Outlined.Home,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = stringResource(R.string.home_set_default_banner),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(36.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = stringResource(R.string.home_dismiss_banner_cd),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditModeBanner(onDone: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("home_edit_mode_banner")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = stringResource(R.string.home_edit_mode_banner),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = stringResource(R.string.home_edit_done),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.secondary,
+                modifier = Modifier.clickable(onClick = onDone)
+            )
+        }
+    }
+}
+
+@Composable
+private fun DotClockWidget(
+    clock: ClockState,
+    use24Hour: Boolean,
+    onClick: () -> Unit
+) {
+    val hourText = if (use24Hour) clock.hour24 else clock.hour12
+    val timeDescription = stringResource(
+        R.string.home_clock_cd,
+        if (use24Hour) "${clock.hour24}:${clock.minute}" else "${clock.hour12}:${clock.minute} ${clock.amPm}"
+    )
+
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp, horizontal = 2.dp)
+            .testTag("home_clock_widget")
+            .semantics { contentDescription = timeDescription },
+        verticalAlignment = Alignment.Bottom
+    ) {
+        Text(
+            text = hourText,
+            style = MaterialTheme.typography.displayLarge,
+            color = MaterialTheme.colorScheme.onBackground
+        )
+        Text(
+            text = ":",
+            style = MaterialTheme.typography.displayLarge,
+            color = MaterialTheme.colorScheme.secondary,
+            modifier = Modifier.padding(horizontal = 2.dp)
+        )
+        Text(
+            text = clock.minute,
+            style = MaterialTheme.typography.displayLarge,
+            color = MaterialTheme.colorScheme.onBackground
+        )
+        if (!use24Hour) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = clock.amPm,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 14.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomePinnedGrid(
+    homeApps: List<AppInfo>,
+    columns: Int,
+    iconSizeDp: androidx.compose.ui.unit.Dp,
+    showLabels: Boolean,
+    monochromeIcons: Boolean,
+    isEditMode: Boolean,
+    gridState: LazyGridState,
+    getCachedIcon: (String) -> ImageBitmap?,
+    loadIcon: suspend (AppInfo) -> ImageBitmap?,
+    onAppTap: (AppInfo) -> Unit,
+    onAppLongPress: (AppInfo) -> Unit,
+    onReorder: (Int, Int) -> Unit,
+    onRemoveFromHome: (AppInfo) -> Unit,
+    onAddAppClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptics = LocalHapticFeedback.current
+    var draggedIndex by remember { mutableIntStateOf(-1) }
+    var dragAccumulator by remember { mutableStateOf(Offset.Zero) }
+    var selectedForSwapIndex by remember { mutableIntStateOf(-1) }
+
+    if (homeApps.isEmpty() && !isEditMode) {
+        Box(
+            modifier = modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(24.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.home_empty_grid_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = stringResource(R.string.home_empty_grid_hint),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+        return
+    }
+
+    val dragModifier = if (isEditMode && homeApps.size > 1) {
+        Modifier.pointerInput(homeApps, columns) {
+            detectDragGesturesAfterLongPress(
+                onDragStart = { offset ->
+                    val hit = gridState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
+                        val left = item.offset.x.toFloat()
+                        val top = item.offset.y.toFloat()
+                        offset.x in left..(left + item.size.width) &&
+                            offset.y in top..(top + item.size.height)
+                    }
+                    if (hit != null && hit.index in homeApps.indices) {
+                        draggedIndex = hit.index
+                        dragAccumulator = Offset.Zero
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
+                },
+                onDragEnd = {
+                    draggedIndex = -1
+                    dragAccumulator = Offset.Zero
+                },
+                onDragCancel = {
+                    draggedIndex = -1
+                    dragAccumulator = Offset.Zero
+                },
+                onDrag = { change, dragAmount ->
+                    change.consume()
+                    val current = draggedIndex
+                    if (current !in homeApps.indices) return@detectDragGesturesAfterLongPress
+                    dragAccumulator += dragAmount
+                    val itemInfo = gridState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == current }
+                        ?: return@detectDragGesturesAfterLongPress
+                    val cellW = itemInfo.size.width.coerceAtLeast(1).toFloat()
+                    val cellH = itemInfo.size.height.coerceAtLeast(1).toFloat()
+                    val colShift = (dragAccumulator.x / (cellW * 0.75f)).roundToInt()
+                    val rowShift = (dragAccumulator.y / (cellH * 0.75f)).roundToInt()
+                    if (colShift != 0 || rowShift != 0) {
+                        val target = (current + colShift + rowShift * columns)
+                            .coerceIn(0, homeApps.lastIndex)
+                        if (target != current) {
+                            onReorder(current, target)
+                            draggedIndex = target
+                            dragAccumulator = Offset.Zero
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                    }
+                }
+            )
+        }
+    } else {
+        Modifier
+    }
+
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(columns),
+        state = gridState,
+        modifier = modifier
+            .then(dragModifier)
+            .testTag("home_app_grid"),
+        contentPadding = PaddingValues(vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        itemsIndexed(
+            items = homeApps,
+            key = { _, app -> app.componentKey }
+        ) { index, app ->
+            val isSelected = isEditMode && (draggedIndex == index || selectedForSwapIndex == index)
+            LauncherAppTile(
+                app = app,
+                getCachedIcon = getCachedIcon,
+                loadIcon = loadIcon,
+                monochromeIcons = monochromeIcons,
+                iconSize = iconSizeDp,
+                showLabel = showLabels,
+                isEditMode = isEditMode,
+                isDragging = isSelected,
+                onRemoveClick = { onRemoveFromHome(app) },
+                onTap = {
+                    if (isEditMode) {
+                        if (selectedForSwapIndex == -1) {
+                            selectedForSwapIndex = index
+                        } else if (selectedForSwapIndex == index) {
+                            selectedForSwapIndex = -1
+                        } else {
+                            onReorder(selectedForSwapIndex, index)
+                            selectedForSwapIndex = -1
+                        }
+                    } else {
+                        onAppTap(app)
+                    }
+                },
+                onLongPress = { onAppLongPress(app) },
+                testTagPrefix = "home_app"
+            )
+        }
+
+        if (isEditMode && homeApps.size < LauncherUiState.MAX_HOME_PINNED_APPS) {
+            item(key = "home_add_slot") {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                        .clickable(onClick = onAddAppClick)
+                        .minimumInteractiveComponentSize()
+                        .padding(vertical = 12.dp)
+                        .testTag("home_add_app_tile"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(iconSizeDp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerLow),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = stringResource(R.string.home_add_app_cd),
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                        if (showLabels) {
+                            Text(
+                                text = stringResource(R.string.home_apps_drawer_label),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FavoritesDock(
+    dockApps: List<AppInfo>,
+    monochromeIcons: Boolean,
+    getCachedIcon: (String) -> ImageBitmap?,
+    loadIcon: suspend (AppInfo) -> ImageBitmap?,
+    onAppTap: (AppInfo) -> Unit,
+    onAppLongPress: (AppInfo) -> Unit,
+    onOpenDrawer: () -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = stringResource(R.string.home_swipe_up_hint),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+        )
+
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.92f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("favorites_dock")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                dockApps.forEach { app ->
+                    LauncherAppTile(
+                        app = app,
+                        getCachedIcon = getCachedIcon,
+                        loadIcon = loadIcon,
+                        monochromeIcons = monochromeIcons,
+                        iconSize = 46.dp,
+                        showLabel = false,
+                        onTap = { onAppTap(app) },
+                        onLongPress = { onAppLongPress(app) },
+                        testTagPrefix = "dock_app"
+                    )
+                }
+
+                // Signature 3x3 Dot-Matrix App Drawer Trigger
+                DotDrawerTriggerButton(onClick = onOpenDrawer)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DotDrawerTriggerButton(onClick: () -> Unit) {
+    val cd = stringResource(R.string.home_open_drawer_cd)
+    val dotColor = MaterialTheme.colorScheme.onPrimary
+    val accentDotColor = MaterialTheme.colorScheme.secondary
+
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.primary)
+            .clickable(onClick = onClick)
+            .testTag("open_drawer_button")
+            .semantics { contentDescription = cd },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.size(22.dp)) {
+            val step = size.width / 3f
+            val r = 2.dp.toPx()
+            for (row in 0 until 3) {
+                for (col in 0 until 3) {
+                    val isCenter = row == 1 && col == 1
+                    drawCircle(
+                        color = if (isCenter) accentDotColor else dotColor,
+                        radius = r,
+                        center = Offset(
+                            x = step * col + step / 2f,
+                            y = step * row + step / 2f
+                        )
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HomeCustomizeSheet(
+    prefs: LauncherPreferences,
+    onDismiss: () -> Unit,
+    onRearrangeClick: () -> Unit,
+    onSelectColumns: (Int) -> Unit,
+    onToggleClock: (Boolean) -> Unit,
+    onToggleDate: (Boolean) -> Unit,
+    onToggleWallpaper: (Boolean) -> Unit,
+    onChangeWallpaper: () -> Unit,
+    onToggleMonochrome: (Boolean) -> Unit,
+    onOpenAllSettings: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(vertical = 12.dp)
+                    .width(40.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.outline)
+            )
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = stringResource(R.string.customize_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                DotIconButton(
+                    icon = Icons.Filled.Close,
+                    contentDescription = stringResource(R.string.customize_close_cd),
+                    onClick = onDismiss
+                )
+            }
+
+            ActionSheetRow(
+                label = stringResource(R.string.customize_rearrange),
+                icon = Icons.Outlined.Tune,
+                accent = true,
+                testTag = "customize_rearrange_button",
+                onClick = onRearrangeClick
+            )
+
+            DotSegmentedSelector(
+                title = stringResource(R.string.settings_home_columns_title),
+                options = LauncherUiState.SUPPORTED_COLUMNS.map { it to "${it} COL" },
+                selected = prefs.homeColumns,
+                onSelect = onSelectColumns,
+                testTagPrefix = "customize_home_cols"
+            )
+
+            DotToggleRow(
+                title = stringResource(R.string.settings_clock_visible_title),
+                subtitle = null,
+                checked = prefs.showClock,
+                onCheckedChange = onToggleClock,
+                testTag = "customize_toggle_clock"
+            )
+
+            DotToggleRow(
+                title = stringResource(R.string.settings_date_visible_title),
+                subtitle = null,
+                checked = prefs.showDate,
+                onCheckedChange = onToggleDate,
+                testTag = "customize_toggle_date"
+            )
+
+            DotToggleRow(
+                title = stringResource(R.string.customize_wallpaper),
+                subtitle = stringResource(R.string.settings_wallpaper_subtitle),
+                checked = prefs.showSystemWallpaper,
+                onCheckedChange = onToggleWallpaper,
+                testTag = "customize_toggle_wallpaper"
+            )
+
+            ActionSheetRow(
+                label = stringResource(R.string.customize_wallpaper_change),
+                icon = Icons.Filled.Wallpaper,
+                testTag = "customize_change_wallpaper_button",
+                onClick = onChangeWallpaper
+            )
+
+            DotToggleRow(
+                title = stringResource(R.string.settings_mono_icons_title),
+                subtitle = null,
+                checked = prefs.monochromeIcons,
+                onCheckedChange = onToggleMonochrome,
+                testTag = "customize_toggle_mono"
+            )
+
+            ActionSheetRow(
+                label = stringResource(R.string.customize_open_settings),
+                icon = Icons.Outlined.Settings,
+                testTag = "customize_open_settings_button",
+                onClick = onOpenAllSettings
+            )
+        }
+    }
+}

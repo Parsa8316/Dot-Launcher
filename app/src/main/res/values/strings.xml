@@ -1,51 +1,158 @@
 <resources>
-    <string name="app_name">Dot Home</string>
+    <string name="app_name">Dot Launcher</string>
+
+    <!-- Home Screen -->
     <string name="home_apps_drawer_label">APPS</string>
     <string name="home_swipe_up_hint">SWIPE UP FOR ALL APPS</string>
-    <string name="home_favorites_header">FAVORITES</string>
-    <string name="home_pin_more_hint">LONG-PRESS ANY APP IN DRAWER TO PIN</string>
+    <string name="home_favorites_header">PINNED</string>
+    <string name="home_empty_grid_title">MINIMAL CANVAS</string>
+    <string name="home_empty_grid_hint">LONG-PRESS HOME TO CUSTOMIZE OR PIN APPS FROM DRAWER</string>
+    <string name="home_edit_mode_banner">EDIT MODE // DRAG OR TAP TO REORDER</string>
+    <string name="home_edit_done">DONE</string>
+    <string name="home_add_app_cd">Pin app to home screen</string>
     <string name="home_open_settings_cd">Open launcher settings</string>
     <string name="home_open_drawer_cd">Open app drawer</string>
+    <string name="home_customize_cd">Customize home screen</string>
+    <string name="home_set_default_banner">SET AS DEFAULT LAUNCHER</string>
+    <string name="home_dismiss_banner_cd">Dismiss default launcher banner</string>
     <string name="home_battery_charging_suffix">CHG</string>
     <string name="home_battery_full_suffix">MAX</string>
     <string name="home_battery_cd">Battery %1$d percent</string>
     <string name="home_battery_charging_cd">Battery %1$d percent, charging</string>
+    <string name="home_clock_cd">Current time %1$s</string>
 
+    <!-- Home Customization Sheet -->
+    <string name="customize_title">HOME // CUSTOMIZE</string>
+    <string name="customize_rearrange">REARRANGE HOME ICONS</string>
+    <string name="customize_rearrange_subtitle">Drag icons to reorder or remove pinned apps</string>
+    <string name="customize_wallpaper">SYSTEM WALLPAPER</string>
+    <string name="customize_wallpaper_change">CHANGE WALLPAPER</string>
+    <string name="customize_open_settings">ALL LAUNCHER SETTINGS</string>
+    <string name="customize_close_cd">Close customization menu</string>
+
+    <!-- App Drawer -->
     <string name="drawer_title">ALL APPS</string>
+    <string name="drawer_count_format">%1$d APPS</string>
     <string name="drawer_back_cd">Return to home screen</string>
     <string name="drawer_search_placeholder">SEARCH APPS...</string>
     <string name="drawer_clear_search_cd">Clear search query</string>
-    <string name="drawer_auto_focus_cd">Toggle auto-focus search</string>
-    <string name="drawer_pinned_badge">PIN</string>
-    <string name="drawer_filter_prefix">FILTER:</string>
+    <string name="drawer_toggle_layout_cd">Switch between grid and list layout</string>
+    <string name="drawer_pinned_badge">HOME</string>
+    <string name="drawer_dock_badge">DOCK</string>
+    <string name="drawer_filter_prefix">SECTION:</string>
     <string name="drawer_clear_filter_cd">Clear letter filter</string>
-    <string name="drawer_empty_search">NO APPS MATCH YOUR FILTER</string>
+    <string name="drawer_empty_search">NO APPS MATCH YOUR QUERY</string>
     <string name="drawer_empty_apps">NO LAUNCHABLE APPS FOUND</string>
-    <string name="drawer_reset_filters">RESET</string>
-    <string name="drawer_loading">INDEXING APPS...</string>
+    <string name="drawer_reset_filters">CLEAR SEARCH</string>
+    <string name="drawer_loading">INDEXING INSTALLED APPS...</string>
+    <string name="drawer_fast_scroll_cd">Fast alphabetical scroll index</string>
 
+    <!-- App Context Actions -->
+    <string name="action_shortcuts_header">APP SHORTCUTS</string>
     <string name="action_pin_to_home">PIN TO HOME SCREEN</string>
-    <string name="action_unpin_from_home">UNPIN FROM HOME SCREEN</string>
+    <string name="action_unpin_from_home">REMOVE FROM HOME SCREEN</string>
+    <string name="action_add_to_dock">ADD TO FAVORITES DOCK</string>
+    <string name="action_remove_from_dock">REMOVE FROM FAVORITES DOCK</string>
+    <string name="action_move_earlier">MOVE EARLIER</string>
+    <string name="action_move_later">MOVE LATER</string>
+    <string name="action_hide_app">HIDE FROM APP DRAWER</string>
+    <string name="action_unhide_app">UNHIDE APP</string>
     <string name="action_open_app_info">APP INFO</string>
-    <string name="action_move_up">MOVE UP IN FAVORITES</string>
-    <string name="action_move_down">MOVE DOWN IN FAVORITES</string>
-    <string name="action_slots_full">HOME FAVORITES FULL (6/6). UNPIN ONE FIRST.</string>
+    <string name="action_uninstall_app">UNINSTALL</string>
+    <string name="action_home_full">HOME GRID FULL (%1$d/%1$d). REMOVE AN APP FIRST.</string>
+    <string name="action_dock_full">FAVORITES DOCK FULL (%1$d/%1$d). REMOVE AN APP FIRST.</string>
+    <string name="action_app_hidden">%1$s HIDDEN FROM DRAWER</string>
+    <string name="action_app_unhidden">%1$s RESTORED TO DRAWER</string>
 
-    <string name="settings_title">DOT HOME // CONFIG</string>
-    <string name="settings_shortcut_style_title">HOME SHORTCUT STYLE</string>
-    <string name="settings_shortcut_style_text">TEXT</string>
-    <string name="settings_shortcut_style_icon">MONO ICON</string>
-    <string name="settings_auto_focus_title">AUTO-FOCUS DRAWER SEARCH</string>
-    <string name="settings_auto_focus_subtitle">Open keyboard immediately on drawer launch</string>
-    <string name="settings_24h_clock_title">24-HOUR CLOCK</string>
-    <string name="settings_24h_clock_subtitle">Display minimalist 24h dot-matrix time</string>
-    <string name="settings_mono_drawer_title">MONOCHROME DRAWER ICONS</string>
-    <string name="settings_mono_drawer_subtitle">Desaturate app icons for AMOLED clarity</string>
+    <!-- Settings Screen -->
+    <string name="settings_title">DOT LAUNCHER // CONFIG</string>
+    <string name="settings_back_cd">Return to previous screen</string>
+    <string name="settings_section_launcher">LAUNCHER STATUS</string>
+    <string name="settings_section_appearance">APPEARANCE &amp; AMOLED</string>
+    <string name="settings_section_layout">GRID &amp; LAYOUT</string>
+    <string name="settings_section_widgets">HOME WIDGETS</string>
+    <string name="settings_section_gestures">GESTURES &amp; MOTION</string>
+    <string name="settings_section_apps">APPLICATION MANAGEMENT</string>
+    <string name="settings_section_performance">ARCHITECTURE &amp; TELEMETRY</string>
+
+    <string name="settings_default_home_active">ACTIVE DEFAULT LAUNCHER</string>
+    <string name="settings_default_home_inactive">NOT SET AS DEFAULT HOME</string>
     <string name="settings_default_home_button">SET AS DEFAULT HOME APP</string>
-    <string name="settings_telemetry_format">CACHED: %1$d APPS // PASSIVE ZERO-POLL</string>
-    <string name="settings_close_cd">Close settings</string>
+    <string name="settings_default_home_manage">MANAGE HOME APPS</string>
 
+    <string name="settings_theme_title">COLOR THEME</string>
+    <string name="settings_theme_dark">AMOLED</string>
+    <string name="settings_theme_light">LIGHT</string>
+    <string name="settings_theme_system">SYSTEM</string>
+
+    <string name="settings_wallpaper_title">SYSTEM WALLPAPER BACKGROUND</string>
+    <string name="settings_wallpaper_subtitle">Off uses pure #000000 AMOLED black for lowest OLED pixel power</string>
+    <string name="settings_wallpaper_picker_button">PICK ANDROID WALLPAPER</string>
+
+    <string name="settings_mono_icons_title">MONOCHROME ICON FILTER</string>
+    <string name="settings_mono_icons_subtitle">Desaturate app icons to match Nothing-inspired monochrome style</string>
+
+    <string name="settings_icon_labels_title">SHOW ICON LABELS</string>
+    <string name="settings_icon_labels_subtitle">Display app names beneath icons on Home and Drawer</string>
+
+    <string name="settings_home_columns_title">HOME SCREEN COLUMNS</string>
+    <string name="settings_drawer_layout_title">APP DRAWER LAYOUT</string>
+    <string name="settings_drawer_layout_grid">GRID</string>
+    <string name="settings_drawer_layout_list">LIST</string>
+    <string name="settings_drawer_columns_title">APP DRAWER COLUMNS</string>
+
+    <string name="settings_icon_size_title">ICON GRID SIZE</string>
+    <string name="settings_icon_size_small">SM</string>
+    <string name="settings_icon_size_medium">MD</string>
+    <string name="settings_icon_size_large">LG</string>
+
+    <string name="settings_clock_visible_title">SHOW CLOCK WIDGET</string>
+    <string name="settings_clock_visible_subtitle">Dot-matrix time display on Home screen</string>
+    <string name="settings_24h_clock_title">24-HOUR CLOCK</string>
+    <string name="settings_24h_clock_subtitle">Use 24-hour digital format</string>
+    <string name="settings_date_visible_title">SHOW DATE &amp; BATTERY</string>
+    <string name="settings_date_visible_subtitle">Display day, date, and passive battery readout</string>
+
+    <string name="settings_auto_focus_title">AUTO-FOCUS DRAWER SEARCH</string>
+    <string name="settings_auto_focus_subtitle">Open keyboard immediately when opening App Drawer</string>
+    <string name="settings_swipe_down_title">SWIPE DOWN GESTURE</string>
+    <string name="settings_swipe_down_search">SEARCH</string>
+    <string name="settings_swipe_down_notifications">NOTIF</string>
+    <string name="settings_swipe_down_off">OFF</string>
+    <string name="settings_swipe_down_note">Android 12-15 restricts direct notification shade expansion without Accessibility permissions; NOTIF opens system notification controls.</string>
+
+    <string name="settings_animations_title">ANIMATION LEVEL</string>
+    <string name="settings_anim_standard">SMOOTH</string>
+    <string name="settings_anim_reduced">REDUCED</string>
+    <string name="settings_anim_off">OFF</string>
+
+    <string name="settings_hidden_apps_title">HIDDEN APPLICATIONS</string>
+    <string name="settings_hidden_apps_subtitle">%1$d hidden from App Drawer</string>
+    <string name="settings_reset_title">RESET LAUNCHER SETTINGS</string>
+    <string name="settings_reset_subtitle">Restore default layout, theme, and unhide all apps</string>
+    <string name="settings_reset_confirm_title">RESET DOT LAUNCHER?</string>
+    <string name="settings_reset_confirm_body">All home pins, dock favorites, hidden apps, and display preferences will return to defaults.</string>
+    <string name="settings_reset_confirm_action">RESET</string>
+    <string name="settings_cancel_action">CANCEL</string>
+    <string name="settings_reset_done">LAUNCHER SETTINGS RESET</string>
+
+    <string name="settings_telemetry_format">APPS: %1$d // ICON CACHE: %2$d // BG SERVICES: 0</string>
+    <string name="settings_telemetry_detail">PASSIVE LIFECYCLE RECEIVERS // ZERO POLLING // ZERO NETWORK</string>
+
+    <!-- Hidden Apps Screen -->
+    <string name="hidden_apps_title">HIDDEN APPS</string>
+    <string name="hidden_apps_empty">NO HIDDEN APPLICATIONS</string>
+    <string name="hidden_apps_empty_hint">Long-press any app in the App Drawer and choose Hide from App Drawer.</string>
+    <string name="hidden_apps_section_hidden">CURRENTLY HIDDEN</string>
+    <string name="hidden_apps_section_visible">HIDE AN APPLICATION</string>
+
+    <!-- Errors & Notices -->
     <string name="error_launch_failed">Unable to launch %1$s</string>
+    <string name="error_shortcut_failed">Unable to launch shortcut</string>
     <string name="error_app_info_failed">Unable to open App Info</string>
+    <string name="error_uninstall_failed">Unable to request uninstall</string>
     <string name="error_home_settings_failed">Unable to open Home Settings</string>
+    <string name="error_wallpaper_failed">Unable to open Wallpaper Picker</string>
+    <string name="error_notifications_failed">Swipe from top edge for notifications</string>
+    <string name="notice_notification_fallback">Opening notification settings (Android 12+ restricts direct shade expansion)</string>
 </resources>

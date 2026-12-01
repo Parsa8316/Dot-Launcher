@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Dot Home"
+rootProject.name = "Dot Launcher"
 
 include(":app")

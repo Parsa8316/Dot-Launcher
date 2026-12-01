@@ -1,6 +1,6 @@
 {
-  "name": "Dot Home",
-  "description": "Minimalist AMOLED dot-matrix Android Home Launcher engineered for ultra-low battery consumption.",
+  "name": "Dot Launcher",
+  "description": "Minimalist Nothing-inspired AMOLED dot-matrix Android Home Launcher engineered for ultra-low battery consumption.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

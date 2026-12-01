@@ -1,12 +1,19 @@
-name: Build Debug APK
+name: Build & Release Dot Launcher APK
 
 on:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
-  build-debug:
+  build-and-test:
+    name: Test, Debug APK & Release APK
     runs-on: ubuntu-latest
 
     steps:
@@ -38,7 +45,8 @@ jobs:
           fi
           cp ~/.android/debug.keystore ./debug.keystore
 
-      - name: Locate project and Build Debug APK
+      - name: Locate Android project directory
+        id: locate
         run: |
           PROJECT_DIR=$(find . -maxdepth 3 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) -printf '%h\n' | head -n 1)
           if [ -z "$PROJECT_DIR" ]; then
@@ -46,20 +54,121 @@ jobs:
             ls -la
             exit 1
           fi
-
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
           echo "Android project found in: $PROJECT_DIR"
-          cd "$PROJECT_DIR"
 
+      - name: Run Unit & Robolectric Tests
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: |
           if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
-            ./gradlew assembleDebug --stacktrace
+            ./gradlew :app:testDebugUnitTest --stacktrace
           else
-            echo "gradlew not found, building with system gradle..."
-            gradle assembleDebug --stacktrace
+            gradle :app:testDebugUnitTest --stacktrace
           fi
 
-      - name: Upload Debug APK
+      - name: Build Debug APK
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          if [ -f "./gradlew" ]; then
+            ./gradlew :app:assembleDebug --stacktrace
+          else
+            gradle :app:assembleDebug --stacktrace
+          fi
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/*.apk dist/DotLauncher-debug.apk
+
+      - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: DotLauncher-debug
-          path: "**/build/outputs/apk/debug/*.apk"
+          path: ${{ steps.locate.outputs.project_dir }}/dist/DotLauncher-debug.apk
+          retention-days: 30
+
+      - name: Build Release APK
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          if [ -f "./gradlew" ]; then
+            ./gradlew :app:assembleRelease --stacktrace
+          else
+            gradle :app:assembleRelease --stacktrace
+          fi
+
+      - name: Check Release Signing Secrets
+        id: check_signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "has_signing=true" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets detected."
+          else
+            echo "has_signing=false" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets not configured; skipping APK signing."
+          fi
+
+      - name: Sign & Verify Release APK
+        if: steps.check_signing.outputs.has_signing == 'true'
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$BUILD_TOOLS_DIR" ]; then
+            BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
+          fi
+          echo "Using Android build-tools: $BUILD_TOOLS_DIR"
+
+          UNSIGNED_APK=$(ls app/build/outputs/apk/release/*unsigned*.apk 2>/dev/null | head -n 1)
+          if [ -z "$UNSIGNED_APK" ]; then
+            UNSIGNED_APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          fi
+
+          KEYSTORE_TMP="$(mktemp /tmp/release-keystore.XXXXXX.jks)"
+          trap 'rm -f "$KEYSTORE_TMP"' EXIT
+          echo "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_TMP"
+
+          mkdir -p dist
+          "$BUILD_TOOLS_DIR/zipalign" -f -p 4 "$UNSIGNED_APK" dist/DotLauncher-release-aligned.apk
+          "$BUILD_TOOLS_DIR/apksigner" sign \
+            --ks "$KEYSTORE_TMP" \
+            --ks-pass "env:STORE_PASSWORD" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --key-pass "env:KEY_PASSWORD" \
+            --out dist/DotLauncher-release.apk \
+            dist/DotLauncher-release-aligned.apk
+          rm -f dist/DotLauncher-release-aligned.apk
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose dist/DotLauncher-release.apk
+
+      - name: Upload Signed Release APK Artifact
+        if: steps.check_signing.outputs.has_signing == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: DotLauncher-release
+          path: ${{ steps.locate.outputs.project_dir }}/dist/DotLauncher-release.apk
+          retention-days: 90
+
+      - name: Upload Unsigned Release APK Artifact (when signing secrets are not set)
+        if: steps.check_signing.outputs.has_signing != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: DotLauncher-release-unsigned
+          path: ${{ steps.locate.outputs.project_dir }}/app/build/outputs/apk/release/*.apk
+          retention-days: 14
+
+      - name: Publish GitHub Release on Version Tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            ${{ steps.locate.outputs.project_dir }}/dist/DotLauncher-debug.apk
+            ${{ steps.locate.outputs.project_dir }}/dist/DotLauncher-release.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

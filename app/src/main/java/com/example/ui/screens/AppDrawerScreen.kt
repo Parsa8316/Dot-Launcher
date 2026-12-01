@@ -1,0 +1,657 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ViewList
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.model.AppInfo
+import com.example.model.DrawerLayoutMode
+import com.example.model.LauncherUiState
+import com.example.ui.components.DotAppIconBadge
+import com.example.ui.components.DotIconButton
+import com.example.ui.components.DotPatternDivider
+import com.example.ui.components.LauncherAppTile
+import com.example.ui.components.toBadgeDp
+import kotlinx.coroutines.launch
+
+@Composable
+fun AppDrawerScreen(
+    uiState: LauncherUiState,
+    filteredApps: List<AppInfo>,
+    autoFocusNow: Boolean,
+    getCachedIcon: (String) -> ImageBitmap?,
+    loadIcon: suspend (AppInfo) -> ImageBitmap?,
+    onSearchQueryChange: (String) -> Unit,
+    onSelectSectionLetter: (Char?) -> Unit,
+    onToggleDrawerLayout: () -> Unit,
+    onAppTap: (AppInfo) -> Unit,
+    onAppLongPress: (AppInfo) -> Unit,
+    onOpenSettings: () -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    BackHandler(onBack = onBack)
+
+    val prefs = uiState.preferences
+    val gridState = rememberLazyGridState()
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    var activeScrubLetter by remember { mutableStateOf<Char?>(null) }
+
+    val availableLetters by remember(filteredApps) {
+        derivedStateOf {
+            filteredApps.map { it.sectionLetter }.distinct()
+        }
+    }
+
+    val letterToIndex by remember(filteredApps) {
+        derivedStateOf {
+            val map = LinkedHashMap<Char, Int>()
+            filteredApps.forEachIndexed { index, app ->
+                if (app.sectionLetter !in map) {
+                    map[app.sectionLetter] = index
+                }
+            }
+            map
+        }
+    }
+
+    LaunchedEffect(autoFocusNow, prefs.autoFocusSearch) {
+        if (autoFocusNow || prefs.autoFocusSearch) {
+            runCatching {
+                focusRequester.requestFocus()
+                keyboardController?.show()
+            }
+        }
+    }
+
+    val pinnedHomeSet = remember(prefs.homePinnedComponents) {
+        prefs.homePinnedComponents.toSet()
+    }
+    val dockSet = remember(prefs.dockComponents) {
+        prefs.dockComponents.toSet()
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+            .testTag("app_drawer_screen")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 720.dp)
+                .align(Alignment.TopCenter)
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+        ) {
+            // Drawer Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DotIconButton(
+                    icon = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = stringResource(R.string.drawer_back_cd),
+                    onClick = onBack,
+                    testTag = "drawer_back_button"
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.drawer_title),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Text(
+                        text = stringResource(R.string.drawer_count_format, filteredApps.size),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                DotIconButton(
+                    icon = if (prefs.drawerLayout == DrawerLayoutMode.GRID) {
+                        Icons.AutoMirrored.Outlined.ViewList
+                    } else {
+                        Icons.Outlined.GridView
+                    },
+                    contentDescription = stringResource(R.string.drawer_toggle_layout_cd),
+                    onClick = onToggleDrawerLayout,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    testTag = "drawer_layout_toggle_button"
+                )
+                DotIconButton(
+                    icon = Icons.Outlined.Settings,
+                    contentDescription = stringResource(R.string.home_open_settings_cd),
+                    onClick = onOpenSettings,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    testTag = "drawer_settings_button"
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Instant Search Field
+            OutlinedTextField(
+                value = uiState.searchQuery,
+                onValueChange = onSearchQueryChange,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester)
+                    .testTag("drawer_search_input"),
+                singleLine = true,
+                placeholder = {
+                    Text(
+                        text = stringResource(R.string.drawer_search_placeholder),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                },
+                trailingIcon = {
+                    if (uiState.searchQuery.isNotEmpty()) {
+                        IconButton(
+                            onClick = { onSearchQueryChange("") },
+                            modifier = Modifier.testTag("drawer_clear_search_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = stringResource(R.string.drawer_clear_search_cd),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                },
+                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                    color = MaterialTheme.colorScheme.onSurface
+                ),
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    cursorColor = MaterialTheme.colorScheme.secondary
+                ),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        keyboardController?.hide()
+                        filteredApps.firstOrNull()?.let { onAppTap(it) }
+                    }
+                )
+            )
+
+            // Active Section Filter Pill (when user clicks a letter filter)
+            if (uiState.selectedSectionLetter != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        onClick = { onSelectSectionLetter(null) },
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "${stringResource(R.string.drawer_filter_prefix)} ${uiState.selectedSectionLetter}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = stringResource(R.string.drawer_clear_filter_cd),
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            DotPatternDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // Main Drawer Body + Right-Edge Fast Alphabet Scroller
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                when {
+                    uiState.isLoadingApps -> {
+                        Column(
+                            modifier = Modifier.align(Alignment.Center),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                color = MaterialTheme.colorScheme.secondary,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.drawer_loading),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    filteredApps.isEmpty() -> {
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    if (uiState.searchQuery.isNotBlank() || uiState.selectedSectionLetter != null) {
+                                        R.string.drawer_empty_search
+                                    } else {
+                                        R.string.drawer_empty_apps
+                                    }
+                                ),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                            if (uiState.searchQuery.isNotBlank() || uiState.selectedSectionLetter != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onSearchQueryChange("")
+                                        onSelectSectionLetter(null)
+                                    },
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                    modifier = Modifier.testTag("drawer_reset_filters_button")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.drawer_reset_filters),
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    else -> {
+                        val showFastRail = availableLetters.size > 1 && uiState.searchQuery.isBlank()
+                        Row(modifier = Modifier.fillMaxSize()) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                            ) {
+                                if (prefs.drawerLayout == DrawerLayoutMode.GRID) {
+                                    LazyVerticalGrid(
+                                        columns = GridCells.Fixed(prefs.drawerColumns),
+                                        state = gridState,
+                                        contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp),
+                                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .testTag("drawer_apps_grid")
+                                    ) {
+                                        items(
+                                            items = filteredApps,
+                                            key = { it.componentKey }
+                                        ) { app ->
+                                            LauncherAppTile(
+                                                app = app,
+                                                getCachedIcon = getCachedIcon,
+                                                loadIcon = loadIcon,
+                                                monochromeIcons = prefs.monochromeIcons,
+                                                iconSize = prefs.iconSize.toBadgeDp(),
+                                                showLabel = prefs.showIconLabels,
+                                                onTap = { onAppTap(app) },
+                                                onLongPress = { onAppLongPress(app) },
+                                                testTagPrefix = "drawer_app"
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    LazyColumn(
+                                        state = listState,
+                                        contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .testTag("drawer_apps_list")
+                                    ) {
+                                        items(
+                                            items = filteredApps,
+                                            key = { it.componentKey }
+                                        ) { app ->
+                                            DrawerAppListRow(
+                                                app = app,
+                                                isPinnedHome = app.componentKey in pinnedHomeSet,
+                                                isInDock = app.componentKey in dockSet,
+                                                monochromeIcons = prefs.monochromeIcons,
+                                                getCachedIcon = getCachedIcon,
+                                                loadIcon = loadIcon,
+                                                onTap = { onAppTap(app) },
+                                                onLongPress = { onAppLongPress(app) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (showFastRail) {
+                                FastAlphabetScroller(
+                                    letters = availableLetters,
+                                    activeLetter = activeScrubLetter,
+                                    onLetterSelected = { letter ->
+                                        activeScrubLetter = letter
+                                        val targetIdx = letterToIndex[letter] ?: return@FastAlphabetScroller
+                                        coroutineScope.launch {
+                                            if (prefs.drawerLayout == DrawerLayoutMode.GRID) {
+                                                gridState.scrollToItem(targetIdx)
+                                            } else {
+                                                listState.scrollToItem(targetIdx)
+                                            }
+                                        }
+                                    },
+                                    onScrubEnded = {
+                                        activeScrubLetter = null
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Floating Dot-Matrix Letter Indicator during Fast Scroll
+                activeScrubLetter?.let { letter ->
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(72.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = letter.toString(),
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = MaterialTheme.colorScheme.onSecondary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DrawerAppListRow(
+    app: AppInfo,
+    isPinnedHome: Boolean,
+    isInDock: Boolean,
+    monochromeIcons: Boolean,
+    getCachedIcon: (String) -> ImageBitmap?,
+    loadIcon: suspend (AppInfo) -> ImageBitmap?,
+    onTap: () -> Unit,
+    onLongPress: () -> Unit
+) {
+    val haptics = LocalHapticFeedback.current
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .combinedClickable(
+                onClick = onTap,
+                onLongClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongPress()
+                }
+            )
+            .minimumInteractiveComponentSize()
+            .testTag("drawer_app_${app.packageName}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            DotAppIconBadge(
+                app = app,
+                getCachedIcon = getCachedIcon,
+                loadIcon = loadIcon,
+                monochrome = monochromeIcons,
+                size = 40.dp
+            )
+            Text(
+                text = app.label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (isPinnedHome) {
+                DrawerBadgePill(text = stringResource(R.string.drawer_pinned_badge))
+            }
+            if (isInDock) {
+                DrawerBadgePill(text = stringResource(R.string.drawer_dock_badge), accent = true)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DrawerBadgePill(text: String, accent: Boolean = false) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        color = if (accent) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .border(
+                width = 1.dp,
+                color = if (accent) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline,
+                shape = RoundedCornerShape(6.dp)
+            )
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+    )
+}
+
+@Composable
+private fun FastAlphabetScroller(
+    letters: List<Char>,
+    activeLetter: Char?,
+    onLetterSelected: (Char) -> Unit,
+    onScrubEnded: () -> Unit
+) {
+    val haptics = LocalHapticFeedback.current
+    var railHeightPx by remember { mutableStateOf(1) }
+    var lastEmitted by remember { mutableStateOf<Char?>(null) }
+    val cd = stringResource(R.string.drawer_fast_scroll_cd)
+
+    fun resolveLetterAt(y: Float): Char? {
+        if (letters.isEmpty() || railHeightPx <= 0) return null
+        val fraction = (y / railHeightPx.toFloat()).coerceIn(0f, 0.9999f)
+        val idx = (fraction * letters.size).toInt().coerceIn(0, letters.lastIndex)
+        return letters[idx]
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxHeight()
+            .width(26.dp)
+            .padding(vertical = 8.dp)
+            .onSizeChanged { railHeightPx = it.height.coerceAtLeast(1) }
+            .pointerInput(letters) {
+                detectTapGestures { offset ->
+                    val letter = resolveLetterAt(offset.y) ?: return@detectTapGestures
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onLetterSelected(letter)
+                    onScrubEnded()
+                }
+            }
+            .pointerInput(letters) {
+                detectVerticalDragGestures(
+                    onDragStart = { offset ->
+                        val letter = resolveLetterAt(offset.y) ?: return@detectVerticalDragGestures
+                        lastEmitted = letter
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onLetterSelected(letter)
+                    },
+                    onDragEnd = {
+                        lastEmitted = null
+                        onScrubEnded()
+                    },
+                    onDragCancel = {
+                        lastEmitted = null
+                        onScrubEnded()
+                    },
+                    onVerticalDrag = { change, _ ->
+                        change.consume()
+                        val letter = resolveLetterAt(change.position.y) ?: return@detectVerticalDragGestures
+                        if (letter != lastEmitted) {
+                            lastEmitted = letter
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onLetterSelected(letter)
+                        }
+                    }
+                )
+            }
+            .semantics { contentDescription = cd }
+            .testTag("drawer_fast_scroller"),
+        verticalArrangement = Arrangement.SpaceEvenly,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        letters.forEach { letter ->
+            val isActive = letter == activeLetter
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (isActive) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.background.copy(alpha = 0f)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = letter.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isActive) {
+                        MaterialTheme.colorScheme.onSecondary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
+        }
+    }
+}

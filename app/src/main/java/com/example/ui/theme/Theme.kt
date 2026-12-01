@@ -1,20 +1,23 @@
 package com.example.ui.theme
 
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
+import com.example.model.ThemeMode
 
-private val DotHomeColorScheme = darkColorScheme(
+private val DotDarkColorScheme = darkColorScheme(
     primary = PureWhite,
     onPrimary = AmoledBlack,
     primaryContainer = SurfaceContainerHighDark,
     onPrimaryContainer = PureWhite,
     secondary = NothingRed,
     onSecondary = PureWhite,
-    secondaryContainer = NothingRedContainer,
+    secondaryContainer = NothingRedContainerDark,
     onSecondaryContainer = PureWhite,
     tertiary = MutedSilver,
     onTertiary = AmoledBlack,
@@ -34,7 +37,34 @@ private val DotHomeColorScheme = darkColorScheme(
     onError = PureWhite
 )
 
-private val DotHomeShapes = Shapes(
+private val DotLightColorScheme = lightColorScheme(
+    primary = InkBlack,
+    onPrimary = PaperSurface,
+    primaryContainer = PaperContainerHigh,
+    onPrimaryContainer = InkBlack,
+    secondary = NothingRed,
+    onSecondary = PureWhite,
+    secondaryContainer = NothingRedContainerLight,
+    onSecondaryContainer = NothingRed,
+    tertiary = InkMuted,
+    onTertiary = PaperSurface,
+    background = PaperOffWhite,
+    onBackground = InkBlack,
+    surface = PaperOffWhite,
+    onSurface = InkBlack,
+    surfaceVariant = PaperSurface,
+    onSurfaceVariant = InkMuted,
+    surfaceContainerLowest = PaperSurface,
+    surfaceContainerLow = PaperOffWhite,
+    surfaceContainer = PaperContainer,
+    surfaceContainerHigh = PaperContainerHigh,
+    outline = PaperHairline,
+    outlineVariant = PaperDotGrid,
+    error = NothingRed,
+    onError = PureWhite
+)
+
+private val DotLauncherShapes = Shapes(
     extraSmall = RoundedCornerShape(4.dp),
     small = RoundedCornerShape(8.dp),
     medium = RoundedCornerShape(14.dp),
@@ -44,12 +74,19 @@ private val DotHomeShapes = Shapes(
 
 @Composable
 fun DotHomeTheme(
+    themeMode: ThemeMode = ThemeMode.DARK,
     content: @Composable () -> Unit
 ) {
+    val useDarkTheme = when (themeMode) {
+        ThemeMode.DARK -> true
+        ThemeMode.LIGHT -> false
+        ThemeMode.SYSTEM -> isSystemInDarkTheme()
+    }
+
     MaterialTheme(
-        colorScheme = DotHomeColorScheme,
+        colorScheme = if (useDarkTheme) DotDarkColorScheme else DotLightColorScheme,
         typography = DotHomeTypography,
-        shapes = DotHomeShapes,
+        shapes = DotLauncherShapes,
         content = content
     )
 }

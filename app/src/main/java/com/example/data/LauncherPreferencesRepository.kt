@@ -5,11 +5,17 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.model.AnimationLevel
+import com.example.model.DrawerLayoutMode
+import com.example.model.IconSizeOption
 import com.example.model.LauncherPreferences
 import com.example.model.LauncherUiState
-import com.example.model.ShortcutStyle
+import com.example.model.SwipeDownAction
+import com.example.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -17,80 +23,170 @@ private val Context.launcherDataStore: DataStore<Preferences> by preferencesData
     name = "dot_home_prefs"
 )
 
-class LauncherPreferencesRepository(private val context: Context) {
+class LauncherPreferencesRepository(
+    private val dataStore: DataStore<Preferences>
+) {
+    constructor(context: Context) : this(context.applicationContext.launcherDataStore)
 
     private object Keys {
-        val PINNED_PACKAGES = stringPreferencesKey("pinned_packages_csv")
-        val HAS_CUSTOMIZED_PINS = booleanPreferencesKey("has_customized_pins")
-        val SHORTCUT_STYLE = stringPreferencesKey("shortcut_style")
-        val AUTO_FOCUS_SEARCH = booleanPreferencesKey("auto_focus_search")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val HOME_COLUMNS = intPreferencesKey("home_columns")
+        val DRAWER_COLUMNS = intPreferencesKey("drawer_columns")
+        val DRAWER_LAYOUT = stringPreferencesKey("drawer_layout")
+        val ICON_SIZE = stringPreferencesKey("icon_size")
+        val SHOW_ICON_LABELS = booleanPreferencesKey("show_icon_labels")
+        val SHOW_CLOCK = booleanPreferencesKey("show_clock")
+        val SHOW_DATE = booleanPreferencesKey("show_date")
         val USE_24_HOUR_CLOCK = booleanPreferencesKey("use_24_hour_clock")
-        val MONOCHROME_DRAWER_ICONS = booleanPreferencesKey("monochrome_drawer_icons")
+        val SHOW_SYSTEM_WALLPAPER = booleanPreferencesKey("show_system_wallpaper")
+        val MONOCHROME_ICONS = booleanPreferencesKey("monochrome_drawer_icons")
+        val ANIMATION_LEVEL = stringPreferencesKey("animation_level")
+        val AUTO_FOCUS_SEARCH = booleanPreferencesKey("auto_focus_search")
+        val SWIPE_DOWN_ACTION = stringPreferencesKey("swipe_down_action")
+        val HOME_PINNED_COMPONENTS = stringPreferencesKey("home_pinned_components_csv")
+        val LEGACY_PINNED_PACKAGES = stringPreferencesKey("pinned_packages_csv")
+        val DOCK_COMPONENTS = stringPreferencesKey("dock_components_csv")
+        val HIDDEN_PACKAGES = stringSetPreferencesKey("hidden_packages_set")
+        val HAS_INITIALIZED_DEFAULTS = booleanPreferencesKey("has_initialized_defaults")
     }
 
-    val preferencesFlow: Flow<LauncherPreferences> = context.launcherDataStore.data.map { prefs ->
-        val pinnedRaw = prefs[Keys.PINNED_PACKAGES].orEmpty()
-        val pinnedList = if (pinnedRaw.isBlank()) {
-            emptyList()
-        } else {
-            pinnedRaw.split(",")
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .distinct()
-                .take(LauncherUiState.MAX_PINNED_APPS)
-        }
-
-        val style = when (prefs[Keys.SHORTCUT_STYLE]) {
-            ShortcutStyle.MONOCHROME_ICON.name -> ShortcutStyle.MONOCHROME_ICON
-            else -> ShortcutStyle.TEXT
-        }
+    val preferencesFlow: Flow<LauncherPreferences> = dataStore.data.map { prefs ->
+        val rawHome = prefs[Keys.HOME_PINNED_COMPONENTS] ?: prefs[Keys.LEGACY_PINNED_PACKAGES].orEmpty()
+        val homePinned = parseOrderedCsv(rawHome, LauncherUiState.MAX_HOME_PINNED_APPS)
+        val dockList = parseOrderedCsv(prefs[Keys.DOCK_COMPONENTS].orEmpty(), LauncherUiState.MAX_DOCK_APPS)
 
         LauncherPreferences(
-            pinnedPackages = pinnedList,
-            hasCustomizedPins = prefs[Keys.HAS_CUSTOMIZED_PINS] ?: false,
-            shortcutStyle = style,
-            autoFocusSearch = prefs[Keys.AUTO_FOCUS_SEARCH] ?: false,
+            themeMode = enumOrDefault(prefs[Keys.THEME_MODE], ThemeMode.DARK),
+            homeColumns = (prefs[Keys.HOME_COLUMNS] ?: 4).coerceIn(3, 5),
+            drawerColumns = (prefs[Keys.DRAWER_COLUMNS] ?: 4).coerceIn(3, 5),
+            drawerLayout = enumOrDefault(prefs[Keys.DRAWER_LAYOUT], DrawerLayoutMode.GRID),
+            iconSize = enumOrDefault(prefs[Keys.ICON_SIZE], IconSizeOption.MEDIUM),
+            showIconLabels = prefs[Keys.SHOW_ICON_LABELS] ?: true,
+            showClock = prefs[Keys.SHOW_CLOCK] ?: true,
+            showDate = prefs[Keys.SHOW_DATE] ?: true,
             use24HourClock = prefs[Keys.USE_24_HOUR_CLOCK] ?: true,
-            monochromeDrawerIcons = prefs[Keys.MONOCHROME_DRAWER_ICONS] ?: true
+            showSystemWallpaper = prefs[Keys.SHOW_SYSTEM_WALLPAPER] ?: false,
+            monochromeIcons = prefs[Keys.MONOCHROME_ICONS] ?: true,
+            animationLevel = enumOrDefault(prefs[Keys.ANIMATION_LEVEL], AnimationLevel.STANDARD),
+            autoFocusSearch = prefs[Keys.AUTO_FOCUS_SEARCH] ?: false,
+            swipeDownAction = enumOrDefault(prefs[Keys.SWIPE_DOWN_ACTION], SwipeDownAction.QUICK_SEARCH),
+            homePinnedComponents = homePinned,
+            dockComponents = dockList,
+            hiddenPackages = prefs[Keys.HIDDEN_PACKAGES] ?: emptySet(),
+            hasInitializedDefaults = prefs[Keys.HAS_INITIALIZED_DEFAULTS] ?: false
         )
     }
 
-    suspend fun savePinnedPackages(packages: List<String>, markCustomized: Boolean = true) {
-        val sanitized = packages
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
-            .take(LauncherUiState.MAX_PINNED_APPS)
-
-        context.launcherDataStore.edit { prefs ->
-            prefs[Keys.PINNED_PACKAGES] = sanitized.joinToString(",")
-            if (markCustomized) {
-                prefs[Keys.HAS_CUSTOMIZED_PINS] = true
+    suspend fun saveInitialDefaults(homeComponents: List<String>, dockComponents: List<String>) {
+        dataStore.edit { prefs ->
+            if (prefs[Keys.HAS_INITIALIZED_DEFAULTS] != true) {
+                prefs[Keys.HOME_PINNED_COMPONENTS] = sanitizeList(homeComponents, LauncherUiState.MAX_HOME_PINNED_APPS).joinToString(",")
+                prefs[Keys.DOCK_COMPONENTS] = sanitizeList(dockComponents, LauncherUiState.MAX_DOCK_APPS).joinToString(",")
+                prefs[Keys.HAS_INITIALIZED_DEFAULTS] = true
             }
         }
     }
 
-    suspend fun setShortcutStyle(style: ShortcutStyle) {
-        context.launcherDataStore.edit { prefs ->
-            prefs[Keys.SHORTCUT_STYLE] = style.name
+    suspend fun saveHomePinnedComponents(components: List<String>) {
+        val sanitized = sanitizeList(components, LauncherUiState.MAX_HOME_PINNED_APPS)
+        dataStore.edit { prefs ->
+            prefs[Keys.HOME_PINNED_COMPONENTS] = sanitized.joinToString(",")
+            prefs[Keys.HAS_INITIALIZED_DEFAULTS] = true
         }
     }
 
-    suspend fun setAutoFocusSearch(enabled: Boolean) {
-        context.launcherDataStore.edit { prefs ->
-            prefs[Keys.AUTO_FOCUS_SEARCH] = enabled
+    suspend fun saveDockComponents(components: List<String>) {
+        val sanitized = sanitizeList(components, LauncherUiState.MAX_DOCK_APPS)
+        dataStore.edit { prefs ->
+            prefs[Keys.DOCK_COMPONENTS] = sanitized.joinToString(",")
+            prefs[Keys.HAS_INITIALIZED_DEFAULTS] = true
         }
+    }
+
+    suspend fun saveHiddenPackages(packages: Set<String>) {
+        dataStore.edit { prefs ->
+            prefs[Keys.HIDDEN_PACKAGES] = packages.filter { it.isNotBlank() }.toSet()
+        }
+    }
+
+    suspend fun setThemeMode(mode: ThemeMode) {
+        dataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setHomeColumns(columns: Int) {
+        dataStore.edit { it[Keys.HOME_COLUMNS] = columns.coerceIn(3, 5) }
+    }
+
+    suspend fun setDrawerColumns(columns: Int) {
+        dataStore.edit { it[Keys.DRAWER_COLUMNS] = columns.coerceIn(3, 5) }
+    }
+
+    suspend fun setDrawerLayout(layout: DrawerLayoutMode) {
+        dataStore.edit { it[Keys.DRAWER_LAYOUT] = layout.name }
+    }
+
+    suspend fun setIconSize(size: IconSizeOption) {
+        dataStore.edit { it[Keys.ICON_SIZE] = size.name }
+    }
+
+    suspend fun setShowIconLabels(show: Boolean) {
+        dataStore.edit { it[Keys.SHOW_ICON_LABELS] = show }
+    }
+
+    suspend fun setShowClock(show: Boolean) {
+        dataStore.edit { it[Keys.SHOW_CLOCK] = show }
+    }
+
+    suspend fun setShowDate(show: Boolean) {
+        dataStore.edit { it[Keys.SHOW_DATE] = show }
     }
 
     suspend fun setUse24HourClock(enabled: Boolean) {
-        context.launcherDataStore.edit { prefs ->
-            prefs[Keys.USE_24_HOUR_CLOCK] = enabled
-        }
+        dataStore.edit { it[Keys.USE_24_HOUR_CLOCK] = enabled }
     }
 
-    suspend fun setMonochromeDrawerIcons(enabled: Boolean) {
-        context.launcherDataStore.edit { prefs ->
-            prefs[Keys.MONOCHROME_DRAWER_ICONS] = enabled
-        }
+    suspend fun setShowSystemWallpaper(enabled: Boolean) {
+        dataStore.edit { it[Keys.SHOW_SYSTEM_WALLPAPER] = enabled }
+    }
+
+    suspend fun setMonochromeIcons(enabled: Boolean) {
+        dataStore.edit { it[Keys.MONOCHROME_ICONS] = enabled }
+    }
+
+    suspend fun setAnimationLevel(level: AnimationLevel) {
+        dataStore.edit { it[Keys.ANIMATION_LEVEL] = level.name }
+    }
+
+    suspend fun setAutoFocusSearch(enabled: Boolean) {
+        dataStore.edit { it[Keys.AUTO_FOCUS_SEARCH] = enabled }
+    }
+
+    suspend fun setSwipeDownAction(action: SwipeDownAction) {
+        dataStore.edit { it[Keys.SWIPE_DOWN_ACTION] = action.name }
+    }
+
+    suspend fun resetAllPreferences() {
+        dataStore.edit { it.clear() }
+    }
+
+    private fun parseOrderedCsv(raw: String, maxCount: Int): List<String> {
+        if (raw.isBlank()) return emptyList()
+        return raw.split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(maxCount)
+    }
+
+    private fun sanitizeList(items: List<String>, maxCount: Int): List<String> {
+        return items.map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(maxCount)
+    }
+
+    private inline fun <reified T : Enum<T>> enumOrDefault(raw: String?, default: T): T {
+        if (raw.isNullOrBlank()) return default
+        return runCatching { enumValueOf<T>(raw) }.getOrDefault(default)
     }
 }

@@ -1,0 +1,596 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Wallpaper
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.model.AnimationLevel
+import com.example.model.DrawerLayoutMode
+import com.example.model.IconSizeOption
+import com.example.model.LauncherUiState
+import com.example.model.SwipeDownAction
+import com.example.model.ThemeMode
+import com.example.ui.components.ActionSheetRow
+import com.example.ui.components.DotIconButton
+import com.example.ui.components.DotPatternDivider
+import com.example.ui.components.DotSectionHeader
+import com.example.ui.components.DotSegmentedSelector
+import com.example.ui.components.DotToggleRow
+
+@Composable
+fun SettingsScreen(
+    uiState: LauncherUiState,
+    onBack: () -> Unit,
+    onRequestDefaultLauncher: () -> Unit,
+    onOpenHomeSettings: () -> Unit,
+    onSetThemeMode: (ThemeMode) -> Unit,
+    onSetShowWallpaper: (Boolean) -> Unit,
+    onOpenWallpaperPicker: () -> Unit,
+    onSetMonochromeIcons: (Boolean) -> Unit,
+    onSetShowIconLabels: (Boolean) -> Unit,
+    onSetHomeColumns: (Int) -> Unit,
+    onSetDrawerLayout: (DrawerLayoutMode) -> Unit,
+    onSetDrawerColumns: (Int) -> Unit,
+    onSetIconSize: (IconSizeOption) -> Unit,
+    onSetShowClock: (Boolean) -> Unit,
+    onSetUse24HourClock: (Boolean) -> Unit,
+    onSetShowDate: (Boolean) -> Unit,
+    onSetAutoFocusSearch: (Boolean) -> Unit,
+    onSetSwipeDownAction: (SwipeDownAction) -> Unit,
+    onSetAnimationLevel: (AnimationLevel) -> Unit,
+    onOpenHiddenApps: () -> Unit,
+    onResetSettings: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    BackHandler(onBack = onBack)
+
+    val prefs = uiState.preferences
+    var showResetDialog by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .testTag("settings_screen")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 640.dp)
+                .align(Alignment.TopCenter)
+        ) {
+            // Top Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DotIconButton(
+                    icon = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = stringResource(R.string.settings_back_cd),
+                    onClick = onBack,
+                    testTag = "settings_back_button"
+                )
+                Text(
+                    text = stringResource(R.string.settings_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+            }
+
+            DotPatternDivider(
+                modifier = Modifier.padding(horizontal = 20.dp),
+                color = MaterialTheme.colorScheme.outlineVariant
+            )
+
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // 1. Default Launcher Integration Status
+                item(key = "section_launcher") {
+                    DotSectionHeader(title = stringResource(R.string.settings_section_launcher))
+                }
+                item(key = "default_launcher_card") {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (uiState.isDefaultLauncher) {
+                                MaterialTheme.colorScheme.outline
+                            } else {
+                                MaterialTheme.colorScheme.secondary
+                            }
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (uiState.isDefaultLauncher) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.secondary
+                                            }
+                                        )
+                                )
+                                Icon(
+                                    imageVector = Icons.Outlined.Home,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = stringResource(
+                                        if (uiState.isDefaultLauncher) {
+                                            R.string.settings_default_home_active
+                                        } else {
+                                            R.string.settings_default_home_inactive
+                                        }
+                                    ),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+
+                            if (!uiState.isDefaultLauncher) {
+                                Button(
+                                    onClick = onRequestDefaultLauncher,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.secondary,
+                                        contentColor = MaterialTheme.colorScheme.onSecondary
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("settings_set_default_home_button")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.settings_default_home_button),
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = onOpenHomeSettings,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("settings_manage_home_button")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.settings_default_home_manage),
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 2. Appearance & AMOLED
+                item(key = "section_appearance") {
+                    DotSectionHeader(title = stringResource(R.string.settings_section_appearance))
+                }
+                item(key = "theme_selector") {
+                    DotSegmentedSelector(
+                        title = stringResource(R.string.settings_theme_title),
+                        options = listOf(
+                            ThemeMode.DARK to stringResource(R.string.settings_theme_dark),
+                            ThemeMode.LIGHT to stringResource(R.string.settings_theme_light),
+                            ThemeMode.SYSTEM to stringResource(R.string.settings_theme_system)
+                        ),
+                        selected = prefs.themeMode,
+                        onSelect = onSetThemeMode,
+                        testTagPrefix = "settings_theme"
+                    )
+                }
+                item(key = "wallpaper_toggle") {
+                    DotToggleRow(
+                        title = stringResource(R.string.settings_wallpaper_title),
+                        subtitle = stringResource(R.string.settings_wallpaper_subtitle),
+                        checked = prefs.showSystemWallpaper,
+                        onCheckedChange = onSetShowWallpaper,
+                        testTag = "settings_wallpaper_toggle"
+                    )
+                }
+                item(key = "wallpaper_picker") {
+                    ActionSheetRow(
+                        label = stringResource(R.string.settings_wallpaper_picker_button),
+                        icon = Icons.Filled.Wallpaper,
+                        testTag = "settings_wallpaper_picker_button",
+                        onClick = onOpenWallpaperPicker
+                    )
+                }
+                item(key = "mono_icons_toggle") {
+                    DotToggleRow(
+                        title = stringResource(R.string.settings_mono_icons_title),
+                        subtitle = stringResource(R.string.settings_mono_icons_subtitle),
+                        checked = prefs.monochromeIcons,
+                        onCheckedChange = onSetMonochromeIcons,
+                        testTag = "settings_mono_icons_toggle"
+                    )
+                }
+                item(key = "icon_labels_toggle") {
+                    DotToggleRow(
+                        title = stringResource(R.string.settings_icon_labels_title),
+                        subtitle = stringResource(R.string.settings_icon_labels_subtitle),
+                        checked = prefs.showIconLabels,
+                        onCheckedChange = onSetShowIconLabels,
+                        testTag = "settings_icon_labels_toggle"
+                    )
+                }
+
+                // 3. Layout & Grid
+                item(key = "section_layout") {
+                    DotSectionHeader(title = stringResource(R.string.settings_section_layout))
+                }
+                item(key = "icon_size_selector") {
+                    DotSegmentedSelector(
+                        title = stringResource(R.string.settings_icon_size_title),
+                        options = listOf(
+                            IconSizeOption.SMALL to stringResource(R.string.settings_icon_size_small),
+                            IconSizeOption.MEDIUM to stringResource(R.string.settings_icon_size_medium),
+                            IconSizeOption.LARGE to stringResource(R.string.settings_icon_size_large)
+                        ),
+                        selected = prefs.iconSize,
+                        onSelect = onSetIconSize,
+                        testTagPrefix = "settings_icon_size"
+                    )
+                }
+                item(key = "home_columns_selector") {
+                    DotSegmentedSelector(
+                        title = stringResource(R.string.settings_home_columns_title),
+                        options = LauncherUiState.SUPPORTED_COLUMNS.map { it to "$it" },
+                        selected = prefs.homeColumns,
+                        onSelect = onSetHomeColumns,
+                        testTagPrefix = "settings_home_cols"
+                    )
+                }
+                item(key = "drawer_layout_selector") {
+                    DotSegmentedSelector(
+                        title = stringResource(R.string.settings_drawer_layout_title),
+                        options = listOf(
+                            DrawerLayoutMode.GRID to stringResource(R.string.settings_drawer_layout_grid),
+                            DrawerLayoutMode.LIST to stringResource(R.string.settings_drawer_layout_list)
+                        ),
+                        selected = prefs.drawerLayout,
+                        onSelect = onSetDrawerLayout,
+                        testTagPrefix = "settings_drawer_layout"
+                    )
+                }
+                if (prefs.drawerLayout == DrawerLayoutMode.GRID) {
+                    item(key = "drawer_columns_selector") {
+                        DotSegmentedSelector(
+                            title = stringResource(R.string.settings_drawer_columns_title),
+                            options = LauncherUiState.SUPPORTED_COLUMNS.map { it to "$it" },
+                            selected = prefs.drawerColumns,
+                            onSelect = onSetDrawerColumns,
+                            testTagPrefix = "settings_drawer_cols"
+                        )
+                    }
+                }
+
+                // 4. Home Widgets
+                item(key = "section_widgets") {
+                    DotSectionHeader(title = stringResource(R.string.settings_section_widgets))
+                }
+                item(key = "clock_visible_toggle") {
+                    DotToggleRow(
+                        title = stringResource(R.string.settings_clock_visible_title),
+                        subtitle = stringResource(R.string.settings_clock_visible_subtitle),
+                        checked = prefs.showClock,
+                        onCheckedChange = onSetShowClock,
+                        testTag = "settings_clock_visible_toggle"
+                    )
+                }
+                if (prefs.showClock) {
+                    item(key = "clock_24h_toggle") {
+                        DotToggleRow(
+                            title = stringResource(R.string.settings_24h_clock_title),
+                            subtitle = stringResource(R.string.settings_24h_clock_subtitle),
+                            checked = prefs.use24HourClock,
+                            onCheckedChange = onSetUse24HourClock,
+                            testTag = "settings_24h_clock_toggle"
+                        )
+                    }
+                }
+                item(key = "date_visible_toggle") {
+                    DotToggleRow(
+                        title = stringResource(R.string.settings_date_visible_title),
+                        subtitle = stringResource(R.string.settings_date_visible_subtitle),
+                        checked = prefs.showDate,
+                        onCheckedChange = onSetShowDate,
+                        testTag = "settings_date_visible_toggle"
+                    )
+                }
+
+                // 5. Gestures & Motion
+                item(key = "section_gestures") {
+                    DotSectionHeader(title = stringResource(R.string.settings_section_gestures))
+                }
+                item(key = "auto_focus_toggle") {
+                    DotToggleRow(
+                        title = stringResource(R.string.settings_auto_focus_title),
+                        subtitle = stringResource(R.string.settings_auto_focus_subtitle),
+                        checked = prefs.autoFocusSearch,
+                        onCheckedChange = onSetAutoFocusSearch,
+                        testTag = "settings_auto_focus_toggle"
+                    )
+                }
+                item(key = "swipe_down_selector") {
+                    DotSegmentedSelector(
+                        title = stringResource(R.string.settings_swipe_down_title),
+                        subtitle = stringResource(R.string.settings_swipe_down_note),
+                        options = listOf(
+                            SwipeDownAction.QUICK_SEARCH to stringResource(R.string.settings_swipe_down_search),
+                            SwipeDownAction.NOTIFICATIONS to stringResource(R.string.settings_swipe_down_notifications),
+                            SwipeDownAction.OFF to stringResource(R.string.settings_swipe_down_off)
+                        ),
+                        selected = prefs.swipeDownAction,
+                        onSelect = onSetSwipeDownAction,
+                        testTagPrefix = "settings_swipe_down"
+                    )
+                }
+                item(key = "animation_selector") {
+                    DotSegmentedSelector(
+                        title = stringResource(R.string.settings_animations_title),
+                        options = listOf(
+                            AnimationLevel.STANDARD to stringResource(R.string.settings_anim_standard),
+                            AnimationLevel.REDUCED to stringResource(R.string.settings_anim_reduced),
+                            AnimationLevel.OFF to stringResource(R.string.settings_anim_off)
+                        ),
+                        selected = prefs.animationLevel,
+                        onSelect = onSetAnimationLevel,
+                        testTagPrefix = "settings_anim"
+                    )
+                }
+
+                // 6. Application Management
+                item(key = "section_apps") {
+                    DotSectionHeader(title = stringResource(R.string.settings_section_apps))
+                }
+                item(key = "hidden_apps_row") {
+                    Surface(
+                        onClick = onOpenHiddenApps,
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("settings_hidden_apps_button")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.VisibilityOff,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.settings_hidden_apps_title),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = stringResource(
+                                        R.string.settings_hidden_apps_subtitle,
+                                        prefs.hiddenPackages.size
+                                    ),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                item(key = "reset_settings_row") {
+                    Surface(
+                        onClick = { showResetDialog = true },
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("settings_reset_button")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.RestartAlt,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.settings_reset_title),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.secondary
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_reset_subtitle),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 7. Honest Architecture Telemetry (no fabricated battery claims)
+                item(key = "section_telemetry") {
+                    DotSectionHeader(title = stringResource(R.string.settings_section_performance))
+                }
+                item(key = "telemetry_card") {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    R.string.settings_telemetry_format,
+                                    uiState.allApps.size,
+                                    uiState.iconCacheCount
+                                ),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_telemetry_detail),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                item(key = "bottom_spacer") {
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+            }
+        }
+    }
+
+    if (showResetDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            title = {
+                Text(
+                    text = stringResource(R.string.settings_reset_confirm_title),
+                    style = MaterialTheme.typography.titleLarge
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.settings_reset_confirm_body),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showResetDialog = false
+                        onResetSettings()
+                    },
+                    modifier = Modifier.testTag("settings_reset_confirm_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_reset_confirm_action),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetDialog = false }) {
+                    Text(
+                        text = stringResource(R.string.settings_cancel_action),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        )
+    }
+}
