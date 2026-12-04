@@ -66,7 +66,7 @@ class LauncherPreferencesRepository(
             showDate = prefs[Keys.SHOW_DATE] ?: true,
             use24HourClock = prefs[Keys.USE_24_HOUR_CLOCK] ?: true,
             showSystemWallpaper = prefs[Keys.SHOW_SYSTEM_WALLPAPER] ?: false,
-            monochromeIcons = prefs[Keys.MONOCHROME_ICONS] ?: true,
+            monochromeIcons = prefs[Keys.MONOCHROME_ICONS] ?: false,
             animationLevel = enumOrDefault(prefs[Keys.ANIMATION_LEVEL], AnimationLevel.STANDARD),
             autoFocusSearch = prefs[Keys.AUTO_FOCUS_SEARCH] ?: false,
             swipeDownAction = enumOrDefault(prefs[Keys.SWIPE_DOWN_ACTION], SwipeDownAction.QUICK_SEARCH),

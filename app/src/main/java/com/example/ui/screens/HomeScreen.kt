@@ -45,6 +45,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -59,7 +60,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -71,6 +71,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.AppInfo
@@ -124,7 +125,7 @@ fun HomeScreen(
     val iconSizeDp = prefs.iconSize.toBadgeDp()
 
     val rootBackground = if (prefs.showSystemWallpaper) {
-        MaterialTheme.colorScheme.background.copy(alpha = 0.34f)
+        MaterialTheme.colorScheme.background.copy(alpha = 0.28f)
     } else {
         MaterialTheme.colorScheme.background
     }
@@ -150,7 +151,7 @@ fun HomeScreen(
                 .fillMaxSize()
                 .widthIn(max = if (isWideLayout) 960.dp else 600.dp)
                 .align(Alignment.Center)
-                .padding(horizontal = 20.dp, vertical = 12.dp)
+                .padding(horizontal = 20.dp, vertical = 10.dp)
         ) {
             // Top Telemetry & Action Strip
             HomeTopBar(
@@ -163,10 +164,10 @@ fun HomeScreen(
                 onSettingsClick = onOpenSettings
             )
 
-            // Default Launcher Banner (only shown if Dot Launcher is not yet active default Home)
+            // Unobtrusive Default Launcher Pill
             if (!uiState.isDefaultLauncher && !uiState.defaultBannerDismissed && !uiState.isHomeEditMode) {
-                Spacer(modifier = Modifier.height(10.dp))
-                DefaultLauncherBanner(
+                Spacer(modifier = Modifier.height(6.dp))
+                DefaultLauncherPill(
                     onSetDefault = onRequestDefaultLauncher,
                     onDismiss = onDismissDefaultBanner
                 )
@@ -174,18 +175,17 @@ fun HomeScreen(
 
             // Edit Mode Status Strip
             if (uiState.isHomeEditMode) {
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 EditModeBanner(onDone = { onSetEditMode(false) })
             }
 
             if (isWideLayout) {
-                // Landscape / Foldable / Tablet Canonical Split: Clock left, Pinned Grid right
                 Row(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .padding(vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(28.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (prefs.showClock) {
@@ -224,19 +224,18 @@ fun HomeScreen(
                     )
                 }
             } else {
-                // Portrait Mobile Layout
                 if (prefs.showClock) {
-                    Spacer(modifier = Modifier.height(18.dp))
+                    Spacer(modifier = Modifier.height(22.dp))
                     DotClockWidget(
                         clock = uiState.clock,
                         use24Hour = prefs.use24HourClock,
                         onClick = onClockTap
                     )
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(16.dp))
                     DotPatternDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(18.dp))
 
                 HomePinnedGrid(
                     homeApps = homeApps,
@@ -259,9 +258,9 @@ fun HomeScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
-            // Favorites Dock + App Drawer Matrix Trigger
+            // Favorites Dock + Signature 3x3 Dot-Matrix App Drawer Trigger
             FavoritesDock(
                 dockApps = dockApps,
                 monochromeIcons = prefs.monochromeIcons,
@@ -393,9 +392,9 @@ private fun BatteryStatusPill(battery: BatteryState) {
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(999.dp))
-            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.85f))
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(999.dp))
+            .padding(horizontal = 9.dp, vertical = 4.dp)
             .semantics { contentDescription = cd },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -420,55 +419,50 @@ private fun BatteryStatusPill(battery: BatteryState) {
 }
 
 @Composable
-private fun DefaultLauncherBanner(
+private fun DefaultLauncherPill(
     onSetDefault: () -> Unit,
     onDismiss: () -> Unit
 ) {
     Surface(
         onClick = onSetDefault,
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.65f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("set_default_launcher_banner")
+        shape = RoundedCornerShape(999.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.88f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.testTag("set_default_launcher_banner")
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(8.dp)
+                    .size(6.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.secondary)
             )
             Icon(
                 imageVector = Icons.Outlined.Home,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(18.dp)
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(15.dp)
             )
             Text(
                 text = stringResource(R.string.home_set_default_banner),
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             IconButton(
                 onClick = onDismiss,
-                modifier = Modifier.size(36.dp)
+                modifier = Modifier.size(30.dp)
             ) {
                 Icon(
                     imageVector = Icons.Filled.Close,
                     contentDescription = stringResource(R.string.home_dismiss_banner_cd),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(14.dp)
                 )
             }
         }
@@ -539,7 +533,7 @@ private fun DotClockWidget(
             text = ":",
             style = MaterialTheme.typography.displayLarge,
             color = MaterialTheme.colorScheme.secondary,
-            modifier = Modifier.padding(horizontal = 2.dp)
+            modifier = Modifier.padding(horizontal = 3.dp)
         )
         Text(
             text = clock.minute,
@@ -562,7 +556,7 @@ private fun DotClockWidget(
 private fun HomePinnedGrid(
     homeApps: List<AppInfo>,
     columns: Int,
-    iconSizeDp: androidx.compose.ui.unit.Dp,
+    iconSizeDp: Dp,
     showLabels: Boolean,
     monochromeIcons: Boolean,
     isEditMode: Boolean,
@@ -586,22 +580,48 @@ private fun HomePinnedGrid(
             modifier = modifier.fillMaxWidth(),
             contentAlignment = Alignment.Center
         ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(24.dp)
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.72f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.widthIn(max = 320.dp)
             ) {
-                Text(
-                    text = stringResource(R.string.home_empty_grid_title),
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = stringResource(R.string.home_empty_grid_hint),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                    textAlign = TextAlign.Center
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 22.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.secondary)
+                    )
+                    Text(
+                        text = stringResource(R.string.home_empty_grid_title),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = stringResource(R.string.home_empty_grid_hint),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    OutlinedButton(
+                        onClick = onAddAppClick,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.testTag("home_empty_browse_button")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.home_open_drawer_action),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
             }
         }
         return
@@ -666,8 +686,8 @@ private fun HomePinnedGrid(
             .then(dragModifier)
             .testTag("home_app_grid"),
         contentPadding = PaddingValues(vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         itemsIndexed(
             items = homeApps,
@@ -711,17 +731,17 @@ private fun HomePinnedGrid(
                         .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
                         .clickable(onClick = onAddAppClick)
                         .minimumInteractiveComponentSize()
-                        .padding(vertical = 12.dp)
+                        .padding(vertical = 10.dp)
                         .testTag("home_add_app_tile"),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(iconSizeDp)
+                                .size(iconSizeDp * 0.84f)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(MaterialTheme.colorScheme.surfaceContainerLow),
                             contentAlignment = Alignment.Center
@@ -765,12 +785,12 @@ private fun FavoritesDock(
         Text(
             text = stringResource(R.string.home_swipe_up_hint),
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.68f)
         )
 
         Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.92f),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.90f),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             modifier = Modifier
                 .fillMaxWidth()
@@ -779,7 +799,7 @@ private fun FavoritesDock(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
@@ -789,7 +809,7 @@ private fun FavoritesDock(
                         getCachedIcon = getCachedIcon,
                         loadIcon = loadIcon,
                         monochromeIcons = monochromeIcons,
-                        iconSize = 46.dp,
+                        iconSize = 50.dp,
                         showLabel = false,
                         onTap = { onAppTap(app) },
                         onLongPress = { onAppLongPress(app) },
@@ -797,7 +817,6 @@ private fun FavoritesDock(
                     )
                 }
 
-                // Signature 3x3 Dot-Matrix App Drawer Trigger
                 DotDrawerTriggerButton(onClick = onOpenDrawer)
             }
         }
@@ -813,7 +832,7 @@ private fun DotDrawerTriggerButton(onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .size(48.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(15.dp))
             .background(MaterialTheme.colorScheme.primary)
             .clickable(onClick = onClick)
             .testTag("open_drawer_button")
@@ -947,7 +966,7 @@ private fun HomeCustomizeSheet(
 
             DotToggleRow(
                 title = stringResource(R.string.settings_mono_icons_title),
-                subtitle = null,
+                subtitle = stringResource(R.string.settings_mono_icons_subtitle),
                 checked = prefs.monochromeIcons,
                 onCheckedChange = onToggleMonochrome,
                 testTag = "customize_toggle_mono"

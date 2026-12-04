@@ -206,7 +206,7 @@ private fun HiddenAppManageRow(
                 getCachedIcon = getCachedIcon,
                 loadIcon = loadIcon,
                 monochrome = monochromeIcons,
-                size = 38.dp
+                size = 42.dp
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(

@@ -17,21 +17,34 @@ import android.os.Process
 import android.os.UserHandle
 import android.provider.AlarmClock
 import android.provider.Settings
-import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.example.model.AppInfo
 import com.example.model.AppShortcutItem
+import com.example.model.LauncherTelemetry
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.withContext
+import java.text.Collator
+import java.text.Normalizer
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 interface AppRepository {
     suspend fun loadInstalledApps(): List<AppInfo>
     fun getCachedIcon(componentKey: String): ImageBitmap?
     suspend fun loadAppIcon(app: AppInfo): ImageBitmap?
     fun cachedIconCount(): Int
+    fun iconCacheBytes(): Long
+    fun iconCacheBudgetBytes(): Long
+    fun trimIconCache(fraction: Float)
     fun clearIconCache()
+    fun invalidatePackageIcon(packageName: String)
     fun launchApp(app: AppInfo): Result<Unit>
     suspend fun loadAppShortcuts(packageName: String): List<AppShortcutItem>
     fun launchShortcut(shortcut: AppShortcutItem): Result<Unit>
@@ -44,10 +57,12 @@ interface AppRepository {
     fun openHomeSettings(): Result<Unit>
     fun isDefaultLauncher(): Boolean
     fun registerPackageChangeCallback(onPackagesChanged: () -> Unit): () -> Unit
+    fun release()
 }
 
 class AndroidAppRepository(
-    context: Context
+    context: Context,
+    private val iconCache: AppIconCache = AppIconCache(LauncherTelemetry.DEFAULT_ICON_CACHE_BUDGET_BYTES)
 ) : AppRepository {
 
     private val appContext = context.applicationContext
@@ -56,78 +71,143 @@ class AndroidAppRepository(
         appContext.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps
     private val myUserHandle: UserHandle = Process.myUserHandle()
 
-    // Memory-bounded icon cache: scaled to MAX_ICON_PX so even 160 icons stay under ~10 MB RAM
-    private val iconCache = object : LruCache<String, ImageBitmap>(MAX_CACHED_ICONS) {}
+    // Dedicated IO supervisor scope for deduplicated icon decodes so one scrolled-away item
+    // cancelling its await() does not abort a concurrent decode shared with another visible slot.
+    private val iconLoaderScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inFlightIconLoads = ConcurrentHashMap<String, Deferred<ImageBitmap?>>()
+
+    // Tracks lastUpdateTime per package so resuming from background catches updates that
+    // occurred while LauncherApps.Callback was unregistered.
+    private val lastSeenUpdateTimes = ConcurrentHashMap<String, Long>()
 
     override suspend fun loadInstalledApps(): List<AppInfo> = withContext(Dispatchers.IO) {
         val selfPackage = appContext.packageName
         val discovered = mutableListOf<AppInfo>()
+        val seenPackages = HashSet<String>()
+        var launcherAppsFailure: Throwable? = null
 
-        val activities = runCatching {
+        val activities = try {
             launcherApps?.getActivityList(null, myUserHandle).orEmpty()
-        }.getOrDefault(emptyList())
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            launcherAppsFailure = t
+            emptyList()
+        }
 
         if (activities.isNotEmpty()) {
             for (info in activities) {
                 val component = info.componentName
-                if (component.packageName == selfPackage) continue
-                val label = info.label?.toString()?.trim().orEmpty().ifEmpty { component.packageName }
-                val isSystem = (info.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
-                    (info.applicationInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
+                val pkg = component.packageName
+                if (pkg == selfPackage) continue
+                seenPackages.add(pkg)
+
+                val updateTime = readPackageLastUpdateTime(pkg)
+                checkPackageUpdateRevision(pkg, updateTime)
+
+                val label = info.label?.toString()?.trim().orEmpty().ifEmpty { pkg }
+                val appFlags = info.applicationInfo.flags
+                val isSystem = (appFlags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
+                    (appFlags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
+
                 discovered.add(
                     AppInfo(
-                        packageName = component.packageName,
+                        packageName = pkg,
                         activityName = component.className,
                         label = label,
-                        normalizedLabel = label.lowercase(Locale.getDefault()),
+                        normalizedLabel = normalizeSearchText(label),
                         sectionLetter = computeSectionLetter(label),
-                        isSystemApp = isSystem
+                        isSystemApp = isSystem,
+                        iconRevision = iconCache.getRevision(pkg)
                     )
                 )
             }
         } else {
-            // Fallback for environments where LauncherApps returns empty (e.g., Robolectric or restricted profiles)
             val intent = Intent(Intent.ACTION_MAIN).apply {
                 addCategory(Intent.CATEGORY_LAUNCHER)
             }
-            val resolveInfos = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                packageManager.queryIntentActivities(
-                    intent,
-                    PackageManager.ResolveInfoFlags.of(0L)
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                packageManager.queryIntentActivities(intent, 0)
+            val resolveInfos = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    packageManager.queryIntentActivities(
+                        intent,
+                        PackageManager.ResolveInfoFlags.of(0L)
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    packageManager.queryIntentActivities(intent, 0)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (pmError: Throwable) {
+                if (launcherAppsFailure != null) {
+                    pmError.addSuppressed(launcherAppsFailure)
+                }
+                throw pmError
+            }
+
+            if (resolveInfos.isEmpty() && launcherAppsFailure != null) {
+                throw launcherAppsFailure
             }
 
             for (resolveInfo in resolveInfos) {
                 val activityInfo = resolveInfo.activityInfo ?: continue
-                if (activityInfo.packageName == selfPackage) continue
+                val pkg = activityInfo.packageName
+                if (pkg == selfPackage) continue
+                seenPackages.add(pkg)
+
+                val updateTime = readPackageLastUpdateTime(pkg)
+                checkPackageUpdateRevision(pkg, updateTime)
+
                 val label = resolveInfo.loadLabel(packageManager).toString().trim()
-                    .ifEmpty { activityInfo.packageName }
+                    .ifEmpty { pkg }
                 val appFlags = activityInfo.applicationInfo?.flags ?: 0
                 val isSystem = (appFlags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
                     (appFlags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
+
                 discovered.add(
                     AppInfo(
-                        packageName = activityInfo.packageName,
+                        packageName = pkg,
                         activityName = activityInfo.name,
                         label = label,
-                        normalizedLabel = label.lowercase(Locale.getDefault()),
+                        normalizedLabel = normalizeSearchText(label),
                         sectionLetter = computeSectionLetter(label),
-                        isSystemApp = isSystem
+                        isSystemApp = isSystem,
+                        iconRevision = iconCache.getRevision(pkg)
                     )
                 )
             }
         }
 
-        discovered
-            .distinctBy { it.componentKey }
-            .sortedWith(
-                compareBy<AppInfo> { if (it.sectionLetter == '#') 1 else 0 }
-                    .thenBy { it.normalizedLabel }
-                    .thenBy { it.packageName }
-            )
+        // Evict cached icons for any packages that were uninstalled while in background
+        val removedPackages = lastSeenUpdateTimes.keys.filter { it !in seenPackages }
+        for (removed in removedPackages) {
+            lastSeenUpdateTimes.remove(removed)
+            invalidatePackageIcon(removed)
+        }
+
+        sortAppsLocaleAware(discovered.distinctBy { it.componentKey })
+    }
+
+    private fun readPackageLastUpdateTime(packageName: String): Long {
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageInfo(
+                    packageName,
+                    PackageManager.PackageInfoFlags.of(0L)
+                ).lastUpdateTime
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(packageName, 0).lastUpdateTime
+            }
+        }.getOrDefault(0L)
+    }
+
+    private fun checkPackageUpdateRevision(packageName: String, currentUpdateTime: Long) {
+        if (currentUpdateTime <= 0L) return
+        val previous = lastSeenUpdateTimes.put(packageName, currentUpdateTime)
+        if (previous != null && previous != currentUpdateTime) {
+            invalidatePackageIcon(packageName)
+        }
     }
 
     override fun getCachedIcon(componentKey: String): ImageBitmap? = iconCache.get(componentKey)
@@ -135,32 +215,88 @@ class AndroidAppRepository(
     override suspend fun loadAppIcon(app: AppInfo): ImageBitmap? {
         iconCache.get(app.componentKey)?.let { return it }
 
-        return withContext(Dispatchers.IO) {
-            iconCache.get(app.componentKey)?.let { return@withContext it }
-
-            val drawable = runCatching {
-                val component = ComponentName(app.packageName, app.activityName)
-                val activityInfo = launcherApps?.resolveActivity(
-                    Intent(Intent.ACTION_MAIN).setComponent(component),
-                    myUserHandle
-                )
-                activityInfo?.getBadgedIcon(0) ?: packageManager.getActivityIcon(component)
-            }.getOrNull() ?: runCatching {
-                packageManager.getApplicationIcon(app.packageName)
-            }.getOrNull()
-
-            val bitmap = drawable?.toScaledImageBitmap(MAX_ICON_PX)
-            if (bitmap != null) {
-                iconCache.put(app.componentKey, bitmap)
+        val loadKey = "${app.componentKey}#${app.iconRevision}"
+        val deferred = inFlightIconLoads.computeIfAbsent(loadKey) {
+            iconLoaderScope.async {
+                try {
+                    iconCache.get(app.componentKey)?.let { return@async it }
+                    val decoded = decodeIconEntry(app)
+                    if (decoded != null) {
+                        // Only cache if package revision did not change mid-decode
+                        if (iconCache.getRevision(app.packageName) == app.iconRevision) {
+                            iconCache.put(app.componentKey, decoded)
+                        }
+                        decoded.bitmap
+                    } else {
+                        null
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    null
+                } finally {
+                    inFlightIconLoads.remove(loadKey)
+                }
             }
-            bitmap
+        }
+
+        return try {
+            deferred.await()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
         }
     }
 
-    override fun cachedIconCount(): Int = iconCache.size()
+    private fun decodeIconEntry(app: AppInfo): CachedIconEntry? {
+        val drawable = runCatching {
+            val component = ComponentName(app.packageName, app.activityName)
+            val activityInfo = launcherApps?.resolveActivity(
+                Intent(Intent.ACTION_MAIN).setComponent(component),
+                myUserHandle
+            )
+            activityInfo?.getBadgedIcon(0) ?: packageManager.getActivityIcon(component)
+        }.getOrNull() ?: runCatching {
+            packageManager.getApplicationIcon(app.packageName)
+        }.getOrNull() ?: return null
+
+        return drawable.toScaledCachedEntry(MAX_ICON_PX)
+    }
+
+    override fun cachedIconCount(): Int = iconCache.entryCount()
+
+    override fun iconCacheBytes(): Long = iconCache.sizeBytes()
+
+    override fun iconCacheBudgetBytes(): Long = iconCache.maxBudgetBytes
+
+    override fun trimIconCache(fraction: Float) {
+        iconCache.trimToFraction(fraction)
+    }
 
     override fun clearIconCache() {
-        iconCache.evictAll()
+        cancelAllInFlightLoads()
+        iconCache.clear()
+    }
+
+    override fun invalidatePackageIcon(packageName: String) {
+        cancelInFlightForPackage(packageName)
+        iconCache.invalidatePackage(packageName)
+    }
+
+    private fun cancelInFlightForPackage(packageName: String) {
+        val prefix = "$packageName/"
+        val keys = inFlightIconLoads.keys.filter { it.startsWith(prefix) }
+        for (key in keys) {
+            inFlightIconLoads.remove(key)?.cancel()
+        }
+    }
+
+    private fun cancelAllInFlightLoads() {
+        val keys = inFlightIconLoads.keys.toList()
+        for (key in keys) {
+            inFlightIconLoads.remove(key)?.cancel()
+        }
     }
 
     override fun launchApp(app: AppInfo): Result<Unit> = runCatching {
@@ -197,7 +333,7 @@ class AndroidAppRepository(
             val service = launcherApps ?: return@withContext emptyList()
             if (!service.hasShortcutHostPermission()) return@withContext emptyList()
 
-            runCatching {
+            try {
                 val query = LauncherApps.ShortcutQuery().apply {
                     setPackage(packageName)
                     setQueryFlags(
@@ -221,11 +357,15 @@ class AndroidAppRepository(
                             shortLabel = info.shortLabel?.toString().orEmpty()
                                 .ifEmpty { info.longLabel?.toString().orEmpty() },
                             longLabel = info.longLabel?.toString(),
-                            icon = iconDrawable?.toScaledImageBitmap(72)
+                            icon = iconDrawable?.toScaledCachedEntry(72)?.bitmap
                         )
                     }
                     .filter { it.shortLabel.isNotBlank() }
-            }.getOrDefault(emptyList())
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                emptyList()
+            }
         }
 
     override fun launchShortcut(shortcut: AppShortcutItem): Result<Unit> = runCatching {
@@ -331,16 +471,20 @@ class AndroidAppRepository(
         val service = launcherApps ?: return {}
         val callback = object : LauncherApps.Callback() {
             override fun onPackageRemoved(packageName: String?, user: UserHandle?) {
-                if (packageName != null) evictPackageIcons(packageName)
+                if (packageName != null) {
+                    lastSeenUpdateTimes.remove(packageName)
+                    invalidatePackageIcon(packageName)
+                }
                 onPackagesChanged()
             }
 
             override fun onPackageAdded(packageName: String?, user: UserHandle?) {
+                if (packageName != null) invalidatePackageIcon(packageName)
                 onPackagesChanged()
             }
 
             override fun onPackageChanged(packageName: String?, user: UserHandle?) {
-                if (packageName != null) evictPackageIcons(packageName)
+                if (packageName != null) invalidatePackageIcon(packageName)
                 onPackagesChanged()
             }
 
@@ -349,6 +493,7 @@ class AndroidAppRepository(
                 user: UserHandle?,
                 replacing: Boolean
             ) {
+                packageNames?.forEach { invalidatePackageIcon(it) }
                 onPackagesChanged()
             }
 
@@ -357,7 +502,7 @@ class AndroidAppRepository(
                 user: UserHandle?,
                 replacing: Boolean
             ) {
-                packageNames?.forEach { evictPackageIcons(it) }
+                packageNames?.forEach { invalidatePackageIcon(it) }
                 onPackagesChanged()
             }
         }
@@ -373,45 +518,125 @@ class AndroidAppRepository(
         }
     }
 
-    private fun evictPackageIcons(packageName: String) {
-        val prefix = "$packageName/"
-        val snapshotKeys = iconCache.snapshot().keys
-        for (key in snapshotKeys) {
-            if (key.startsWith(prefix)) {
-                iconCache.remove(key)
+    override fun release() {
+        cancelAllInFlightLoads()
+        iconLoaderScope.cancel()
+    }
+
+    private fun Drawable.toScaledCachedEntry(maxPx: Int): CachedIconEntry? {
+        return try {
+            if (this is BitmapDrawable && bitmap != null && !bitmap.isRecycled) {
+                val src = bitmap
+                if (src.width <= 0 || src.height <= 0) return null
+                val finalBitmap = if (src.width <= maxPx && src.height <= maxPx) {
+                    // Copy safely only if hardware-backed; otherwise reuse immutable bitmap directly
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                        src.config == Bitmap.Config.HARDWARE
+                    ) {
+                        src.copy(Bitmap.Config.ARGB_8888, false) ?: return null
+                    } else {
+                        src
+                    }
+                } else {
+                    val scale = minOf(maxPx.toFloat() / src.width, maxPx.toFloat() / src.height)
+                    val w = (src.width * scale).toInt().coerceAtLeast(1)
+                    val h = (src.height * scale).toInt().coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(src, w, h, true)
+                }
+                val bytes = finalBitmap.allocationByteCount.coerceAtLeast(
+                    finalBitmap.width * finalBitmap.height * 4
+                )
+                return CachedIconEntry(finalBitmap.asImageBitmap(), bytes)
             }
+
+            val rawW = intrinsicWidth.takeIf { it > 0 } ?: maxPx
+            val rawH = intrinsicHeight.takeIf { it > 0 } ?: maxPx
+            val scale = minOf(1f, minOf(maxPx.toFloat() / rawW, maxPx.toFloat() / rawH))
+            val width = (rawW * scale).toInt().coerceIn(1, maxPx)
+            val height = (rawH * scale).toInt().coerceIn(1, maxPx)
+
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            // Preserve aspect ratio cleanly without distorting non-square drawables
+            setBounds(0, 0, canvas.width, canvas.height)
+            draw(canvas)
+
+            val bytes = bitmap.allocationByteCount.coerceAtLeast(width * height * 4)
+            CachedIconEntry(bitmap.asImageBitmap(), bytes)
+        } catch (_: OutOfMemoryError) {
+            iconCache.trimToFraction(0.5f)
+            null
+        } catch (_: Throwable) {
+            null
         }
     }
 
-    private fun Drawable.toScaledImageBitmap(maxPx: Int): ImageBitmap? = runCatching {
-        if (this is BitmapDrawable && bitmap != null && !bitmap.isRecycled) {
-            val src = bitmap
-            if (src.width <= maxPx && src.height <= maxPx) {
-                return@runCatching src.asImageBitmap()
-            }
-            val scale = minOf(maxPx.toFloat() / src.width, maxPx.toFloat() / src.height)
-            val w = (src.width * scale).toInt().coerceAtLeast(1)
-            val h = (src.height * scale).toInt().coerceAtLeast(1)
-            return@runCatching Bitmap.createScaledBitmap(src, w, h, true).asImageBitmap()
-        }
-
-        val width = intrinsicWidth.takeIf { it > 0 }?.coerceAtMost(maxPx) ?: maxPx
-        val height = intrinsicHeight.takeIf { it > 0 }?.coerceAtMost(maxPx) ?: maxPx
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        setBounds(0, 0, canvas.width, canvas.height)
-        draw(canvas)
-        bitmap.asImageBitmap()
-    }.getOrNull()
-
     companion object {
-        private const val MAX_CACHED_ICONS = 160
-        private const val MAX_ICON_PX = 128
+        private const val MAX_ICON_PX = 144
         private const val MAX_SHORTCUTS_PER_APP = 4
 
+        /**
+         * Computes a Unicode-aware alphabetical section character.
+         * - Latin letters (including accented Latin like É, Ü) group under base A–Z.
+         * - Non-Latin alphabetic letters (Persian, Arabic, Cyrillic, Greek, CJK, etc.)
+         *   preserve their script letter for native alphabetical grouping.
+         * - Digits (ASCII & Unicode such as ۰–۹) and symbols group under '#'.
+         */
         fun computeSectionLetter(label: String): Char {
-            val first = label.trim().firstOrNull()?.uppercaseChar() ?: return '#'
-            return if (first in 'A'..'Z') first else '#'
+            val trimmed = label.trim()
+            val first = trimmed.firstOrNull() ?: return '#'
+            if (!Character.isLetter(first)) return '#'
+
+            // Normalize Persian/Arabic Alef variants so آ / أ / إ group naturally with ا
+            if (first == 'آ' || first == 'أ' || first == 'إ' || first == 'ٱ') {
+                return 'ا'
+            }
+            if (first == 'ي') return 'ی'
+            if (first == 'ك') return 'ک'
+
+            // Fold accented Latin characters (e.g. É -> E, ü -> U) while preserving non-Latin scripts
+            if (Character.UnicodeScript.of(first.code) == Character.UnicodeScript.LATIN) {
+                val decomposed = Normalizer.normalize(first.toString(), Normalizer.Form.NFD)
+                val base = decomposed.firstOrNull { Character.isLetter(it) } ?: first
+                return base.uppercaseChar()
+            }
+
+            return first.uppercaseChar()
+        }
+
+        /**
+         * Normalizes text for case-insensitive and Persian/Arabic keyboard-tolerant search.
+         */
+        fun normalizeSearchText(text: String, locale: Locale = Locale.getDefault()): String {
+            return text.trim()
+                .lowercase(locale)
+                .replace('ي', 'ی')
+                .replace('ك', 'ک')
+                .replace('آ', 'ا')
+                .replace('أ', 'ا')
+                .replace('إ', 'ا')
+        }
+
+        /**
+         * Sorts apps using a locale-aware Collator with '#' (digits/symbols) placed last.
+         */
+        fun sortAppsLocaleAware(
+            apps: List<AppInfo>,
+            locale: Locale = Locale.getDefault()
+        ): List<AppInfo> {
+            val collator = Collator.getInstance(locale).apply {
+                strength = Collator.PRIMARY
+            }
+            return apps.sortedWith { a, b ->
+                val aHash = if (a.sectionLetter == '#') 1 else 0
+                val bHash = if (b.sectionLetter == '#') 1 else 0
+                if (aHash != bHash) return@sortedWith aHash - bHash
+
+                val labelCmp = collator.compare(a.label, b.label)
+                if (labelCmp != 0) return@sortedWith labelCmp
+
+                a.packageName.compareTo(b.packageName)
+            }
         }
     }
 }

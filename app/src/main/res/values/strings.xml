@@ -5,15 +5,16 @@
     <string name="home_apps_drawer_label">APPS</string>
     <string name="home_swipe_up_hint">SWIPE UP FOR ALL APPS</string>
     <string name="home_favorites_header">PINNED</string>
-    <string name="home_empty_grid_title">MINIMAL CANVAS</string>
-    <string name="home_empty_grid_hint">LONG-PRESS HOME TO CUSTOMIZE OR PIN APPS FROM DRAWER</string>
+    <string name="home_empty_grid_title">CLEAN CANVAS</string>
+    <string name="home_empty_grid_hint">Pin apps from the App Drawer or long-press Home to customize</string>
+    <string name="home_open_drawer_action">BROWSE APPS</string>
     <string name="home_edit_mode_banner">EDIT MODE // DRAG OR TAP TO REORDER</string>
     <string name="home_edit_done">DONE</string>
     <string name="home_add_app_cd">Pin app to home screen</string>
     <string name="home_open_settings_cd">Open launcher settings</string>
     <string name="home_open_drawer_cd">Open app drawer</string>
     <string name="home_customize_cd">Customize home screen</string>
-    <string name="home_set_default_banner">SET AS DEFAULT LAUNCHER</string>
+    <string name="home_set_default_banner">SET AS DEFAULT HOME</string>
     <string name="home_dismiss_banner_cd">Dismiss default launcher banner</string>
     <string name="home_battery_charging_suffix">CHG</string>
     <string name="home_battery_full_suffix">MAX</string>
@@ -45,6 +46,10 @@
     <string name="drawer_empty_apps">NO LAUNCHABLE APPS FOUND</string>
     <string name="drawer_reset_filters">CLEAR SEARCH</string>
     <string name="drawer_loading">INDEXING INSTALLED APPS...</string>
+    <string name="drawer_error_title">UNABLE TO LOAD INSTALLED APPS</string>
+    <string name="drawer_error_subtitle">Android could not return the app list right now. Check permissions or try again.</string>
+    <string name="drawer_error_refresh_banner">COULD NOT REFRESH APPS // SHOWING LAST LIST</string>
+    <string name="drawer_retry">RETRY</string>
     <string name="drawer_fast_scroll_cd">Fast alphabetical scroll index</string>
 
     <!-- App Context Actions -->
@@ -68,7 +73,7 @@
     <string name="settings_title">DOT LAUNCHER // CONFIG</string>
     <string name="settings_back_cd">Return to previous screen</string>
     <string name="settings_section_launcher">LAUNCHER STATUS</string>
-    <string name="settings_section_appearance">APPEARANCE &amp; AMOLED</string>
+    <string name="settings_section_appearance">APPEARANCE &amp; ICONS</string>
     <string name="settings_section_layout">GRID &amp; LAYOUT</string>
     <string name="settings_section_widgets">HOME WIDGETS</string>
     <string name="settings_section_gestures">GESTURES &amp; MOTION</string>
@@ -86,11 +91,11 @@
     <string name="settings_theme_system">SYSTEM</string>
 
     <string name="settings_wallpaper_title">SYSTEM WALLPAPER BACKGROUND</string>
-    <string name="settings_wallpaper_subtitle">Off uses pure #000000 AMOLED black for lowest OLED pixel power</string>
+    <string name="settings_wallpaper_subtitle">Off uses pure #000000 AMOLED black in dark mode</string>
     <string name="settings_wallpaper_picker_button">PICK ANDROID WALLPAPER</string>
 
     <string name="settings_mono_icons_title">MONOCHROME ICON FILTER</string>
-    <string name="settings_mono_icons_subtitle">Desaturate app icons to match Nothing-inspired monochrome style</string>
+    <string name="settings_mono_icons_subtitle">Optional grayscale filter (off by default for original colorful icons)</string>
 
     <string name="settings_icon_labels_title">SHOW ICON LABELS</string>
     <string name="settings_icon_labels_subtitle">Display app names beneath icons on Home and Drawer</string>
@@ -129,15 +134,15 @@
     <string name="settings_hidden_apps_title">HIDDEN APPLICATIONS</string>
     <string name="settings_hidden_apps_subtitle">%1$d hidden from App Drawer</string>
     <string name="settings_reset_title">RESET LAUNCHER SETTINGS</string>
-    <string name="settings_reset_subtitle">Restore default layout, theme, and unhide all apps</string>
+    <string name="settings_reset_subtitle">Restore default layout, colorful icons, and unhide all apps</string>
     <string name="settings_reset_confirm_title">RESET DOT LAUNCHER?</string>
     <string name="settings_reset_confirm_body">All home pins, dock favorites, hidden apps, and display preferences will return to defaults.</string>
     <string name="settings_reset_confirm_action">RESET</string>
     <string name="settings_cancel_action">CANCEL</string>
     <string name="settings_reset_done">LAUNCHER SETTINGS RESET</string>
 
-    <string name="settings_telemetry_format">APPS: %1$d // ICON CACHE: %2$d // BG SERVICES: 0</string>
-    <string name="settings_telemetry_detail">PASSIVE LIFECYCLE RECEIVERS // ZERO POLLING // ZERO NETWORK</string>
+    <string name="settings_telemetry_format">APPS: %1$d // ICONS: %2$d (%3$s / %4$s)</string>
+    <string name="settings_telemetry_detail">v1.1.0 // LIFECYCLE-BOUND RECEIVERS // 0 BG SERVICES</string>
 
     <!-- Hidden Apps Screen -->
     <string name="hidden_apps_title">HIDDEN APPS</string>

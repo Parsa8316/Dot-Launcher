@@ -17,10 +17,13 @@ import com.example.model.ClockState
 import com.example.model.DrawerLayoutMode
 import com.example.model.IconSizeOption
 import com.example.model.LauncherScreen
+import com.example.model.LauncherTelemetry
 import com.example.model.LauncherUiState
 import com.example.model.SwipeDownAction
 import com.example.model.ThemeMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -33,7 +36,8 @@ import java.util.Locale
 class LauncherViewModel(
     private val appRepository: AppRepository,
     private val preferencesRepository: LauncherPreferencesRepository,
-    private val timeProvider: () -> Date = { Date() }
+    private val timeProvider: () -> Date = { Date() },
+    private val packageRefreshDebounceMs: Long = DEFAULT_PACKAGE_REFRESH_DEBOUNCE_MS
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -44,41 +48,142 @@ class LauncherViewModel(
     )
     val uiState: StateFlow<LauncherUiState> = _uiState.asStateFlow()
 
+    // Separated telemetry state so icon cache updates never trigger Home or Drawer recompositions
+    private val _telemetry = MutableStateFlow(
+        LauncherTelemetry(
+            iconCacheBudgetBytes = appRepository.iconCacheBudgetBytes()
+        )
+    )
+    val telemetry: StateFlow<LauncherTelemetry> = _telemetry.asStateFlow()
+
     private var unregisterPackageCallback: (() -> Unit)? = null
     private var loadAppsJob: Job? = null
+    private var packageRefreshDebounceJob: Job? = null
     private var shortcutJob: Job? = null
+    private var wasHiddenSinceLastVisible: Boolean = false
 
     init {
         observePreferences()
-        refreshInstalledApps()
-        unregisterPackageCallback = appRepository.registerPackageChangeCallback {
-            refreshInstalledApps()
-        }
+        refreshInstalledApps(showLoadingIfEmpty = true)
     }
 
     private fun observePreferences() {
         viewModelScope.launch {
             preferencesRepository.preferencesFlow.collect { prefs ->
                 _uiState.update { state ->
-                    state.copy(preferences = prefs)
+                    if (state.preferences == prefs) state else state.copy(preferences = prefs)
                 }
                 maybeSeedInitialDefaults()
             }
         }
     }
 
-    fun refreshInstalledApps() {
+    /**
+     * Lifecycle-aware callback registration called from [MainActivity.onStart].
+     * Ensures zero background LauncherApps.Callback wakeups while hidden, while checking for
+     * any package installs/updates/removals that occurred while the user was in another app.
+     */
+    fun onLauncherVisible() {
+        if (unregisterPackageCallback == null) {
+            unregisterPackageCallback = appRepository.registerPackageChangeCallback {
+                schedulePackageRefresh()
+            }
+        }
+        if (wasHiddenSinceLastVisible) {
+            wasHiddenSinceLastVisible = false
+            refreshInstalledApps(showLoadingIfEmpty = false)
+        }
+    }
+
+    /**
+     * Called from [MainActivity.onStop] to detach package callbacks and pending debounces
+     * when the launcher is no longer visible.
+     */
+    fun onLauncherHidden() {
+        wasHiddenSinceLastVisible = true
+        packageRefreshDebounceJob?.cancel()
+        packageRefreshDebounceJob = null
+        unregisterPackageCallback?.invoke()
+        unregisterPackageCallback = null
+    }
+
+    fun onTrimMemory(trimFraction: Float) {
+        appRepository.trimIconCache(trimFraction)
+    }
+
+    /**
+     * Debounces rapid bursts of package-change events (such as bulk Play Store updates)
+     * into a single app discovery refresh.
+     */
+    fun schedulePackageRefresh() {
+        packageRefreshDebounceJob?.cancel()
+        packageRefreshDebounceJob = viewModelScope.launch {
+            if (packageRefreshDebounceMs > 0L) {
+                delay(packageRefreshDebounceMs)
+            }
+            refreshInstalledApps(showLoadingIfEmpty = false)
+        }
+    }
+
+    fun retryAppDiscovery() {
+        refreshInstalledApps(showLoadingIfEmpty = true)
+    }
+
+    fun refreshInstalledApps(showLoadingIfEmpty: Boolean = true) {
         loadAppsJob?.cancel()
         loadAppsJob = viewModelScope.launch {
-            val apps = appRepository.loadInstalledApps()
-            _uiState.update { state ->
-                state.copy(
-                    allApps = apps,
-                    isLoadingApps = false,
-                    iconCacheCount = appRepository.cachedIconCount()
-                )
+            val hadExistingApps = _uiState.value.allApps.isNotEmpty()
+            if (showLoadingIfEmpty && !hadExistingApps) {
+                _uiState.update { state ->
+                    if (state.isLoadingApps && state.appDiscoveryError == null) {
+                        state
+                    } else {
+                        state.copy(isLoadingApps = true, appDiscoveryError = null)
+                    }
+                }
             }
-            maybeSeedInitialDefaults()
+
+            try {
+                val apps = appRepository.loadInstalledApps()
+                _uiState.update { state ->
+                    if (state.allApps == apps && !state.isLoadingApps && state.appDiscoveryError == null) {
+                        state
+                    } else {
+                        state.copy(
+                            allApps = apps,
+                            isLoadingApps = false,
+                            appDiscoveryError = null
+                        )
+                    }
+                }
+                maybeSeedInitialDefaults()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val errorDetail = t.message?.trim().orEmpty().ifEmpty { DEFAULT_DISCOVERY_ERROR }
+                _uiState.update { state ->
+                    // Preserve last successfully loaded app list while exposing retryable error state
+                    state.copy(
+                        isLoadingApps = false,
+                        appDiscoveryError = errorDetail
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Refreshes cache and app telemetry only on demand (e.g., when entering Settings).
+     */
+    fun refreshTelemetry() {
+        val updated = LauncherTelemetry(
+            installedAppCount = _uiState.value.allApps.size,
+            cachedIconCount = appRepository.cachedIconCount(),
+            iconCacheBytes = appRepository.iconCacheBytes(),
+            iconCacheBudgetBytes = appRepository.iconCacheBudgetBytes()
+        )
+        _telemetry.update { current ->
+            if (current == updated) current else updated
         }
     }
 
@@ -88,7 +193,7 @@ class LauncherViewModel(
             return
         }
 
-        // Seed dock and home screen ONLY from actually installed apps on the device (never fake entries)
+        // Seed dock and home screen ONLY from actually installed apps on the device
         val apps = state.allApps
         val dockSeed = pickPreferredApps(
             apps = apps,
@@ -157,7 +262,7 @@ class LauncherViewModel(
     fun refreshDefaultLauncherStatus() {
         val isDefault = appRepository.isDefaultLauncher()
         _uiState.update { state ->
-            state.copy(isDefaultLauncher = isDefault)
+            if (state.isDefaultLauncher == isDefault) state else state.copy(isDefaultLauncher = isDefault)
         }
     }
 
@@ -192,6 +297,7 @@ class LauncherViewModel(
     }
 
     fun openSettings() {
+        refreshTelemetry()
         _uiState.update {
             it.copy(
                 currentScreen = LauncherScreen.SETTINGS,
@@ -256,17 +362,10 @@ class LauncherViewModel(
         _uiState.update { it.copy(selectedSectionLetter = letter) }
     }
 
-    // Icon loading (cached & async)
+    // Icon loading (pure repository delegation — zero LauncherUiState mutations)
     fun getCachedIcon(componentKey: String): ImageBitmap? = appRepository.getCachedIcon(componentKey)
 
-    suspend fun loadIcon(app: AppInfo): ImageBitmap? {
-        val icon = appRepository.loadAppIcon(app)
-        val count = appRepository.cachedIconCount()
-        if (count != _uiState.value.iconCacheCount) {
-            _uiState.update { it.copy(iconCacheCount = count) }
-        }
-        return icon
-    }
+    suspend fun loadIcon(app: AppInfo): ImageBitmap? = appRepository.loadAppIcon(app)
 
     // App Launching & Context Actions
     fun launchApp(app: AppInfo, errorTemplate: (String) -> String) {
@@ -274,7 +373,6 @@ class LauncherViewModel(
         if (result.isFailure) {
             showMessage(errorTemplate(app.label))
         } else if (_uiState.value.currentScreen == LauncherScreen.DRAWER) {
-            // Reset drawer quietly for next return to Home
             _uiState.update { it.copy(searchQuery = "", selectedSectionLetter = null) }
         }
     }
@@ -288,7 +386,13 @@ class LauncherViewModel(
         }
         shortcutJob?.cancel()
         shortcutJob = viewModelScope.launch {
-            val shortcuts = appRepository.loadAppShortcuts(app.packageName)
+            val shortcuts = try {
+                appRepository.loadAppShortcuts(app.packageName)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                emptyList()
+            }
             _uiState.update { current ->
                 if (current.activeContextMenuApp?.componentKey == app.componentKey) {
                     current.copy(activeAppShortcuts = shortcuts)
@@ -551,11 +655,16 @@ class LauncherViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        packageRefreshDebounceJob?.cancel()
         unregisterPackageCallback?.invoke()
         unregisterPackageCallback = null
+        appRepository.release()
     }
 
     companion object {
+        private const val DEFAULT_PACKAGE_REFRESH_DEBOUNCE_MS = 250L
+        private const val DEFAULT_DISCOVERY_ERROR = "Unable to query installed applications"
+
         fun resolveOrderedApps(allApps: List<AppInfo>, orderedKeys: List<String>): List<AppInfo> {
             if (allApps.isEmpty() || orderedKeys.isEmpty()) return emptyList()
             val byComponent = allApps.associateBy { it.componentKey }
@@ -571,12 +680,12 @@ class LauncherViewModel(
             query: String,
             sectionLetter: Char?
         ): List<AppInfo> {
-            val trimmed = query.trim().lowercase(Locale.getDefault())
+            val normalizedQuery = AndroidAppRepository.normalizeSearchText(query)
             return allApps.filter { app ->
                 if (app.packageName in hiddenPackages) return@filter false
-                val matchesQuery = trimmed.isEmpty() ||
-                    app.normalizedLabel.contains(trimmed) ||
-                    app.packageName.lowercase(Locale.getDefault()).contains(trimmed)
+                val matchesQuery = normalizedQuery.isEmpty() ||
+                    app.normalizedLabel.contains(normalizedQuery) ||
+                    app.packageName.lowercase(Locale.ROOT).contains(normalizedQuery)
                 val matchesLetter = sectionLetter == null || app.sectionLetter == sectionLetter
                 matchesQuery && matchesLetter
             }

@@ -107,7 +107,7 @@ fun LauncherRoot(
     }
 
     val durationMs = remember(uiState.preferences.animationLevel) {
-        resolveEffectiveAnimationMs(context, uiState.preferences.animationLevel, baseMs = 180)
+        resolveEffectiveAnimationMs(context, uiState.preferences.animationLevel, baseMs = 170)
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -117,11 +117,11 @@ fun LauncherRoot(
                 if (durationMs <= 0) {
                     EnterTransition.None togetherWith ExitTransition.None
                 } else if (targetState == LauncherScreen.DRAWER && initialState == LauncherScreen.HOME) {
-                    (slideInVertically(tween(durationMs)) { it / 6 } + fadeIn(tween(durationMs))) togetherWith
+                    (slideInVertically(tween(durationMs)) { it / 7 } + fadeIn(tween(durationMs))) togetherWith
                         fadeOut(tween(durationMs / 2))
                 } else if (targetState == LauncherScreen.HOME && initialState == LauncherScreen.DRAWER) {
                     fadeIn(tween(durationMs)) togetherWith
-                        (slideOutVertically(tween(durationMs)) { it / 6 } + fadeOut(tween(durationMs)))
+                        (slideOutVertically(tween(durationMs)) { it / 7 } + fadeOut(tween(durationMs)))
                 } else {
                     fadeIn(tween(durationMs)) togetherWith fadeOut(tween(durationMs))
                 }
@@ -198,6 +198,7 @@ fun LauncherRoot(
                             }
                             viewModel.setDrawerLayout(next)
                         },
+                        onRetryDiscovery = viewModel::retryAppDiscovery,
                         onAppTap = { app ->
                             viewModel.launchApp(app) { label ->
                                 context.getString(R.string.error_launch_failed, label)
@@ -213,8 +214,14 @@ fun LauncherRoot(
                 }
 
                 LauncherScreen.SETTINGS -> {
+                    // Collect telemetry strictly inside Settings so cache metrics never recompose Home/Drawer
+                    val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
+                    LaunchedEffect(Unit) {
+                        viewModel.refreshTelemetry()
+                    }
                     SettingsScreen(
                         uiState = uiState,
+                        telemetry = telemetry,
                         onBack = viewModel::navigateToHome,
                         onRequestDefaultLauncher = onRequestDefaultLauncher,
                         onOpenHomeSettings = {

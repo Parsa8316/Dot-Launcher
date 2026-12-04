@@ -52,6 +52,7 @@ import com.example.R
 import com.example.model.AnimationLevel
 import com.example.model.DrawerLayoutMode
 import com.example.model.IconSizeOption
+import com.example.model.LauncherTelemetry
 import com.example.model.LauncherUiState
 import com.example.model.SwipeDownAction
 import com.example.model.ThemeMode
@@ -61,10 +62,12 @@ import com.example.ui.components.DotPatternDivider
 import com.example.ui.components.DotSectionHeader
 import com.example.ui.components.DotSegmentedSelector
 import com.example.ui.components.DotToggleRow
+import java.util.Locale
 
 @Composable
 fun SettingsScreen(
     uiState: LauncherUiState,
+    telemetry: LauncherTelemetry,
     onBack: () -> Unit,
     onRequestDefaultLauncher: () -> Unit,
     onOpenHomeSettings: () -> Unit,
@@ -135,7 +138,8 @@ fun SettingsScreen(
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .testTag("settings_list"),
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -236,7 +240,7 @@ fun SettingsScreen(
                     }
                 }
 
-                // 2. Appearance & AMOLED
+                // 2. Appearance & Icons
                 item(key = "section_appearance") {
                     DotSectionHeader(title = stringResource(R.string.settings_section_appearance))
                 }
@@ -508,7 +512,7 @@ fun SettingsScreen(
                     }
                 }
 
-                // 7. Honest Architecture Telemetry (no fabricated battery claims)
+                // 7. On-Demand Architecture & Cache Telemetry
                 item(key = "section_telemetry") {
                     DotSectionHeader(title = stringResource(R.string.settings_section_performance))
                 }
@@ -517,7 +521,9 @@ fun SettingsScreen(
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_telemetry_card")
                     ) {
                         Column(
                             modifier = Modifier
@@ -528,8 +534,10 @@ fun SettingsScreen(
                             Text(
                                 text = stringResource(
                                     R.string.settings_telemetry_format,
-                                    uiState.allApps.size,
-                                    uiState.iconCacheCount
+                                    telemetry.installedAppCount,
+                                    telemetry.cachedIconCount,
+                                    formatBytesCompact(telemetry.iconCacheBytes),
+                                    formatBytesCompact(telemetry.iconCacheBudgetBytes)
                                 ),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurface
@@ -592,5 +600,15 @@ fun SettingsScreen(
                 }
             }
         )
+    }
+}
+
+private fun formatBytesCompact(bytes: Long): String {
+    if (bytes <= 0L) return "0 KB"
+    val kb = bytes / 1024.0
+    return if (kb < 1024.0) {
+        String.format(Locale.US, "%.0f KB", kb)
+    } else {
+        String.format(Locale.US, "%.1f MB", kb / 1024.0)
     }
 }

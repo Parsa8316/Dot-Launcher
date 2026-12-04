@@ -107,7 +107,7 @@ jobs:
             echo "Release signing secrets detected."
           else
             echo "has_signing=false" >> "$GITHUB_OUTPUT"
-            echo "Release signing secrets not configured; skipping APK signing."
+            echo "Release signing secrets not configured; Release APK will remain unsigned."
           fi
 
       - name: Sign & Verify Release APK
@@ -141,34 +141,52 @@ jobs:
             --ks-pass "env:STORE_PASSWORD" \
             --ks-key-alias "$KEY_ALIAS" \
             --key-pass "env:KEY_PASSWORD" \
-            --out dist/DotLauncher-release.apk \
+            --out dist/DotLauncher-release-signed.apk \
             dist/DotLauncher-release-aligned.apk
           rm -f dist/DotLauncher-release-aligned.apk
-          "$BUILD_TOOLS_DIR/apksigner" verify --verbose dist/DotLauncher-release.apk
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose dist/DotLauncher-release-signed.apk
+
+      - name: Package Unsigned Release APK (when signing secrets are absent)
+        if: steps.check_signing.outputs.has_signing != 'true'
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          UNSIGNED_APK=$(ls app/build/outputs/apk/release/*unsigned*.apk 2>/dev/null | head -n 1)
+          if [ -z "$UNSIGNED_APK" ]; then
+            UNSIGNED_APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          fi
+          mkdir -p dist
+          cp "$UNSIGNED_APK" dist/DotLauncher-release-unsigned.apk
+          echo "Packaged unsigned Release APK at dist/DotLauncher-release-unsigned.apk (not installable without signing)."
 
       - name: Upload Signed Release APK Artifact
         if: steps.check_signing.outputs.has_signing == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: DotLauncher-release
-          path: ${{ steps.locate.outputs.project_dir }}/dist/DotLauncher-release.apk
+          name: DotLauncher-release-signed
+          path: ${{ steps.locate.outputs.project_dir }}/dist/DotLauncher-release-signed.apk
           retention-days: 90
 
-      - name: Upload Unsigned Release APK Artifact (when signing secrets are not set)
+      - name: Upload Unsigned Release APK Artifact
         if: steps.check_signing.outputs.has_signing != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: DotLauncher-release-unsigned
-          path: ${{ steps.locate.outputs.project_dir }}/app/build/outputs/apk/release/*.apk
+          path: ${{ steps.locate.outputs.project_dir }}/dist/DotLauncher-release-unsigned.apk
           retention-days: 14
 
-      - name: Publish GitHub Release on Version Tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish GitHub Release on Version Tag (Signed Release Only)
+        if: startsWith(github.ref, 'refs/tags/v') && steps.check_signing.outputs.has_signing == 'true'
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: |
             ${{ steps.locate.outputs.project_dir }}/dist/DotLauncher-debug.apk
-            ${{ steps.locate.outputs.project_dir }}/dist/DotLauncher-release.apk
+            ${{ steps.locate.outputs.project_dir }}/dist/DotLauncher-release-signed.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Notice when GitHub Release Skipped (No Signing Secrets)
+        if: startsWith(github.ref, 'refs/tags/v') && steps.check_signing.outputs.has_signing != 'true'
+        run: |
+          echo "Skipping GitHub Release publication for tag $GITHUB_REF because release signing secrets are not configured."
+          echo "Unsigned Release APKs are not published as end-user releases. Configure KEYSTORE_BASE64, STORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD to enable signed releases."

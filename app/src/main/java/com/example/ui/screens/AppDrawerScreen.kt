@@ -5,7 +5,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -41,9 +40,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,11 +56,13 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -67,6 +72,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -102,6 +108,7 @@ fun AppDrawerScreen(
     onSearchQueryChange: (String) -> Unit,
     onSelectSectionLetter: (Char?) -> Unit,
     onToggleDrawerLayout: () -> Unit,
+    onRetryDiscovery: () -> Unit,
     onAppTap: (AppInfo) -> Unit,
     onAppLongPress: (AppInfo) -> Unit,
     onOpenSettings: () -> Unit,
@@ -274,7 +281,7 @@ fun AppDrawerScreen(
                 )
             )
 
-            // Active Section Filter Pill (when user clicks a letter filter)
+            // Active Section Filter Pill
             if (uiState.selectedSectionLetter != null) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(
@@ -308,20 +315,68 @@ fun AppDrawerScreen(
                 }
             }
 
+            // Inline Retry Strip when a background refresh failed but cached apps remain usable
+            if (uiState.appDiscoveryError != null && uiState.allApps.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("drawer_refresh_error_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ErrorOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.drawer_error_refresh_banner),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        TextButton(
+                            onClick = onRetryDiscovery,
+                            modifier = Modifier.testTag("drawer_inline_retry_button")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.drawer_retry),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(10.dp))
             DotPatternDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Main Drawer Body + Right-Edge Fast Alphabet Scroller
+            // Main Drawer Body + Right-Edge Unicode Alphabet Fast Scroller
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
             ) {
                 when {
-                    uiState.isLoadingApps -> {
+                    uiState.isLoadingApps && uiState.allApps.isEmpty() -> {
                         Column(
-                            modifier = Modifier.align(Alignment.Center),
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .testTag("drawer_loading_state"),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
@@ -338,11 +393,20 @@ fun AppDrawerScreen(
                         }
                     }
 
+                    uiState.appDiscoveryError != null && uiState.allApps.isEmpty() -> {
+                        DrawerErrorState(
+                            errorDetail = uiState.appDiscoveryError,
+                            onRetry = onRetryDiscovery,
+                            modifier = Modifier.align(Alignment.Center)
+                        )
+                    }
+
                     filteredApps.isEmpty() -> {
                         Column(
                             modifier = Modifier
                                 .align(Alignment.Center)
-                                .padding(24.dp),
+                                .padding(24.dp)
+                                .testTag("drawer_empty_state"),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
@@ -388,9 +452,9 @@ fun AppDrawerScreen(
                                     LazyVerticalGrid(
                                         columns = GridCells.Fixed(prefs.drawerColumns),
                                         state = gridState,
-                                        contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp),
-                                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp),
+                                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         modifier = Modifier
                                             .fillMaxSize()
                                             .testTag("drawer_apps_grid")
@@ -415,8 +479,8 @@ fun AppDrawerScreen(
                                 } else {
                                     LazyColumn(
                                         state = listState,
-                                        contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        contentPadding = PaddingValues(top = 6.dp, bottom = 28.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
                                         modifier = Modifier
                                             .fillMaxSize()
                                             .testTag("drawer_apps_list")
@@ -487,6 +551,81 @@ fun AppDrawerScreen(
     }
 }
 
+@Composable
+private fun DrawerErrorState(
+    errorDetail: String,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)),
+        modifier = modifier
+            .padding(24.dp)
+            .widthIn(max = 360.dp)
+            .testTag("drawer_error_state")
+    ) {
+        Column(
+            modifier = Modifier.padding(22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.ErrorOutline,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.secondary,
+                modifier = Modifier.size(30.dp)
+            )
+            Text(
+                text = stringResource(R.string.drawer_error_title),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = stringResource(R.string.drawer_error_subtitle),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+            if (errorDetail.isNotBlank()) {
+                Text(
+                    text = errorDetail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Button(
+                onClick = onRetry,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.secondary,
+                    contentColor = MaterialTheme.colorScheme.onSecondary
+                ),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("drawer_retry_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Refresh,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = stringResource(R.string.drawer_retry),
+                    style = MaterialTheme.typography.labelLarge
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DrawerAppListRow(
@@ -501,12 +640,12 @@ private fun DrawerAppListRow(
 ) {
     val haptics = LocalHapticFeedback.current
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
             .combinedClickable(
                 onClick = onTap,
                 onLongClick = {
@@ -520,16 +659,16 @@ private fun DrawerAppListRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             DotAppIconBadge(
                 app = app,
                 getCachedIcon = getCachedIcon,
                 loadIcon = loadIcon,
                 monochrome = monochromeIcons,
-                size = 40.dp
+                size = 44.dp
             )
             Text(
                 text = app.label,
@@ -574,9 +713,21 @@ private fun FastAlphabetScroller(
     onScrubEnded: () -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
-    var railHeightPx by remember { mutableStateOf(1) }
+    var railHeightPx by remember { mutableIntStateOf(1) }
     var lastEmitted by remember { mutableStateOf<Char?>(null) }
     val cd = stringResource(R.string.drawer_fast_scroll_cd)
+
+    // Keep rail visually crisp even when mixing multiple Unicode scripts (e.g. Latin + Persian/Arabic)
+    val displayedLetters = remember(letters) {
+        if (letters.size <= MAX_RAIL_LABELS) {
+            letters
+        } else {
+            val step = (letters.size - 1).toFloat() / (MAX_RAIL_LABELS - 1).toFloat()
+            List(MAX_RAIL_LABELS) { i ->
+                letters[(i * step).toInt().coerceIn(0, letters.lastIndex)]
+            }.distinct()
+        }
+    }
 
     fun resolveLetterAt(y: Float): Char? {
         if (letters.isEmpty() || railHeightPx <= 0) return null
@@ -588,7 +739,7 @@ private fun FastAlphabetScroller(
     Column(
         modifier = Modifier
             .fillMaxHeight()
-            .width(26.dp)
+            .width(28.dp)
             .padding(vertical = 8.dp)
             .onSizeChanged { railHeightPx = it.height.coerceAtLeast(1) }
             .pointerInput(letters) {
@@ -631,14 +782,14 @@ private fun FastAlphabetScroller(
         verticalArrangement = Arrangement.SpaceEvenly,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        letters.forEach { letter ->
+        displayedLetters.forEach { letter ->
             val isActive = letter == activeLetter
             Box(
                 modifier = Modifier
                     .size(20.dp)
                     .clip(CircleShape)
                     .background(
-                        if (isActive) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.background.copy(alpha = 0f)
+                        if (isActive) MaterialTheme.colorScheme.secondary else Color.Transparent
                     ),
                 contentAlignment = Alignment.Center
             ) {
@@ -655,3 +806,5 @@ private fun FastAlphabetScroller(
         }
     }
 }
+
+private const val MAX_RAIL_LABELS = 28

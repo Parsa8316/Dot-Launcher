@@ -46,7 +46,8 @@ data class AppInfo(
     val label: String,
     val normalizedLabel: String,
     val sectionLetter: Char,
-    val isSystemApp: Boolean = false
+    val isSystemApp: Boolean = false,
+    val iconRevision: Int = 0
 ) {
     /** Stable, unique Compose LazyGrid/LazyColumn key */
     val componentKey: String
@@ -79,6 +80,18 @@ data class BatteryState(
 )
 
 @Immutable
+data class LauncherTelemetry(
+    val installedAppCount: Int = 0,
+    val cachedIconCount: Int = 0,
+    val iconCacheBytes: Long = 0L,
+    val iconCacheBudgetBytes: Long = DEFAULT_ICON_CACHE_BUDGET_BYTES
+) {
+    companion object {
+        const val DEFAULT_ICON_CACHE_BUDGET_BYTES: Long = 8L * 1024L * 1024L
+    }
+}
+
+@Immutable
 data class LauncherPreferences(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val homeColumns: Int = 4,
@@ -90,7 +103,7 @@ data class LauncherPreferences(
     val showDate: Boolean = true,
     val use24HourClock: Boolean = true,
     val showSystemWallpaper: Boolean = false,
-    val monochromeIcons: Boolean = true,
+    val monochromeIcons: Boolean = false,
     val animationLevel: AnimationLevel = AnimationLevel.STANDARD,
     val autoFocusSearch: Boolean = false,
     val swipeDownAction: SwipeDownAction = SwipeDownAction.QUICK_SEARCH,
@@ -104,6 +117,7 @@ data class LauncherPreferences(
 data class LauncherUiState(
     val allApps: List<AppInfo> = emptyList(),
     val isLoadingApps: Boolean = true,
+    val appDiscoveryError: String? = null,
     val clock: ClockState = ClockState(),
     val battery: BatteryState = BatteryState(),
     val preferences: LauncherPreferences = LauncherPreferences(),
@@ -116,7 +130,6 @@ data class LauncherUiState(
     val activeAppShortcuts: List<AppShortcutItem> = emptyList(),
     val showHomeCustomizeSheet: Boolean = false,
     val isHomeEditMode: Boolean = false,
-    val iconCacheCount: Int = 0,
     val snackbarMessage: String? = null
 ) {
     companion object {

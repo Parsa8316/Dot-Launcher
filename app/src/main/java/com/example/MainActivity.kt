@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -89,6 +90,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         registerPassiveReceivers()
+        viewModel.onLauncherVisible()
     }
 
     override fun onResume() {
@@ -100,7 +102,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         unregisterPassiveReceivers()
+        viewModel.onLauncherHidden()
         super.onStop()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> viewModel.onTrimMemory(0f)
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> viewModel.onTrimMemory(0.5f)
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> viewModel.onTrimMemory(0.5f)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

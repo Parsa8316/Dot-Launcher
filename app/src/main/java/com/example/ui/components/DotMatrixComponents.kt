@@ -76,16 +76,20 @@ import com.example.R
 import com.example.model.AppInfo
 import com.example.model.AppShortcutItem
 import com.example.model.IconSizeOption
+import com.example.ui.theme.PureWhite
+import com.example.ui.theme.fallbackColorForPackage
 
-// Shared immutable monochrome filter (allocated once for zero GC churn)
+// Shared immutable monochrome filter (allocated once; only applied when user explicitly enables monochrome mode)
 private val MonochromeColorFilter: ColorFilter = ColorFilter.colorMatrix(
     ColorMatrix().apply { setToSaturation(0f) }
 )
 
+private const val ICON_VISUAL_FILL_RATIO = 0.84f
+
 fun IconSizeOption.toBadgeDp(): Dp = when (this) {
-    IconSizeOption.SMALL -> 44.dp
-    IconSizeOption.MEDIUM -> 52.dp
-    IconSizeOption.LARGE -> 60.dp
+    IconSizeOption.SMALL -> 48.dp
+    IconSizeOption.MEDIUM -> 56.dp
+    IconSizeOption.LARGE -> 64.dp
 }
 
 @Composable
@@ -144,6 +148,13 @@ fun DotSectionHeader(
     }
 }
 
+/**
+ * Displays an application icon retaining its original adaptive icon artwork and colors
+ * (approximately 84% of the slot size, ContentScale.Fit, no heavy container border).
+ *
+ * Keyed on both [AppInfo.componentKey] and [AppInfo.iconRevision] so package updates
+ * immediately invalidate any stale Compose bitmap state and reload the latest icon.
+ */
 @Composable
 fun DotAppIconBadge(
     app: AppInfo,
@@ -151,33 +162,23 @@ fun DotAppIconBadge(
     loadIcon: suspend (AppInfo) -> ImageBitmap?,
     monochrome: Boolean,
     size: Dp,
-    modifier: Modifier = Modifier,
-    elevatedSurface: Boolean = true
+    modifier: Modifier = Modifier
 ) {
-    var iconBitmap by remember(app.componentKey) {
+    val iconStateKey = "${app.componentKey}#${app.iconRevision}"
+    var iconBitmap by remember(iconStateKey) {
         mutableStateOf(getCachedIcon(app.componentKey))
     }
 
-    LaunchedEffect(app.componentKey) {
+    LaunchedEffect(iconStateKey) {
         if (iconBitmap == null) {
             iconBitmap = loadIcon(app)
         }
     }
 
-    val shape = RoundedCornerShape(14.dp)
-    val containerColor = if (elevatedSurface) {
-        MaterialTheme.colorScheme.surfaceContainer
-    } else {
-        Color.Transparent
-    }
-    val borderColor = MaterialTheme.colorScheme.outline
+    val renderedSize = size * ICON_VISUAL_FILL_RATIO
 
     Box(
-        modifier = modifier
-            .size(size)
-            .clip(shape)
-            .background(containerColor)
-            .border(width = 1.dp, color = borderColor, shape = shape),
+        modifier = modifier.size(size),
         contentAlignment = Alignment.Center
     ) {
         val bitmap = iconBitmap
@@ -186,17 +187,37 @@ fun DotAppIconBadge(
                 bitmap = bitmap,
                 contentDescription = null,
                 modifier = Modifier
-                    .size(size * 0.68f)
-                    .clip(RoundedCornerShape(8.dp)),
+                    .size(renderedSize)
+                    .testTag("icon_bitmap_${app.packageName}"),
                 contentScale = ContentScale.Fit,
                 colorFilter = if (monochrome) MonochromeColorFilter else null
             )
         } else {
-            Text(
-                text = app.sectionLetter.toString(),
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            val fallbackBg = remember(app.packageName, monochrome) {
+                if (monochrome) {
+                    Color(0xFF2B2B2B)
+                } else {
+                    fallbackColorForPackage(app.packageName)
+                }
+            }
+            val initial = remember(app.label, app.sectionLetter) {
+                app.label.trim().firstOrNull()?.uppercaseChar()?.toString()
+                    ?: app.sectionLetter.toString()
+            }
+            Box(
+                modifier = Modifier
+                    .size(renderedSize)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(fallbackBg)
+                    .testTag("icon_fallback_${app.packageName}"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = initial,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = PureWhite
+                )
+            }
         }
     }
 }
@@ -254,7 +275,7 @@ fun LauncherAppTile(
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             DotAppIconBadge(
                 app = app,
@@ -359,7 +380,7 @@ fun AppActionSheet(
                     getCachedIcon = getCachedIcon,
                     loadIcon = loadIcon,
                     monochrome = monochromeIcons,
-                    size = 48.dp
+                    size = 52.dp
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -472,10 +493,10 @@ fun ActionSheetRow(
     destructive: Boolean = false,
     testTag: String = "action_row"
 ) {
-    val contentColor = when {
-        destructive -> MaterialTheme.colorScheme.secondary
-        accent -> MaterialTheme.colorScheme.onSurface
-        else -> MaterialTheme.colorScheme.onSurface
+    val contentColor = if (destructive) {
+        MaterialTheme.colorScheme.secondary
+    } else {
+        MaterialTheme.colorScheme.onSurface
     }
     val iconTint = when {
         destructive || accent -> MaterialTheme.colorScheme.secondary
