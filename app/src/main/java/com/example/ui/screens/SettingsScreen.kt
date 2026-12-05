@@ -3,6 +3,8 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,6 +51,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.model.AccentPalette
 import com.example.model.AnimationLevel
 import com.example.model.DrawerLayoutMode
 import com.example.model.IconSizeOption
@@ -62,6 +65,8 @@ import com.example.ui.components.DotPatternDivider
 import com.example.ui.components.DotSectionHeader
 import com.example.ui.components.DotSegmentedSelector
 import com.example.ui.components.DotToggleRow
+import com.example.ui.theme.accentPreviewColor
+import com.example.ui.theme.supportsDynamicColor
 import java.util.Locale
 
 @Composable
@@ -72,6 +77,8 @@ fun SettingsScreen(
     onRequestDefaultLauncher: () -> Unit,
     onOpenHomeSettings: () -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
+    onSetAccentPalette: (AccentPalette) -> Unit,
+    onSetUseDynamicColor: (Boolean) -> Unit,
     onSetShowWallpaper: (Boolean) -> Unit,
     onOpenWallpaperPicker: () -> Unit,
     onSetMonochromeIcons: (Boolean) -> Unit,
@@ -93,6 +100,12 @@ fun SettingsScreen(
     BackHandler(onBack = onBack)
 
     val prefs = uiState.preferences
+    val isDarkResolved = when (prefs.themeMode) {
+        ThemeMode.DARK -> true
+        ThemeMode.LIGHT -> false
+        ThemeMode.SYSTEM -> isSystemInDarkTheme()
+    }
+    val dynamicSupported = remember { supportsDynamicColor() }
     var showResetDialog by remember { mutableStateOf(false) }
 
     Box(
@@ -255,6 +268,60 @@ fun SettingsScreen(
                         selected = prefs.themeMode,
                         onSelect = onSetThemeMode,
                         testTagPrefix = "settings_theme"
+                    )
+                }
+                item(key = "accent_palette_selector") {
+                    DotSegmentedSelector(
+                        title = stringResource(R.string.settings_accent_title),
+                        subtitle = if (dynamicSupported && prefs.useDynamicColor) {
+                            stringResource(R.string.settings_accent_subtitle_dynamic)
+                        } else {
+                            null
+                        },
+                        options = listOf(
+                            AccentPalette.NOTHING_RED to stringResource(R.string.settings_accent_red),
+                            AccentPalette.ELECTRIC_BLUE to stringResource(R.string.settings_accent_blue),
+                            AccentPalette.SOFT_AMBER to stringResource(R.string.settings_accent_amber)
+                        ),
+                        selected = prefs.accentPalette,
+                        onSelect = onSetAccentPalette,
+                        testTagPrefix = "settings_accent",
+                        leadingIndicator = { palette, isSelected ->
+                            val swatch = accentPreviewColor(palette, isDarkResolved)
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(swatch)
+                                    .then(
+                                        if (isSelected) {
+                                            Modifier.border(
+                                                1.5.dp,
+                                                MaterialTheme.colorScheme.onPrimary,
+                                                CircleShape
+                                            )
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                            )
+                        }
+                    )
+                }
+                item(key = "dynamic_color_toggle") {
+                    DotToggleRow(
+                        title = stringResource(R.string.settings_dynamic_color_title),
+                        subtitle = stringResource(
+                            if (dynamicSupported) {
+                                R.string.settings_dynamic_color_subtitle
+                            } else {
+                                R.string.settings_dynamic_color_unsupported
+                            }
+                        ),
+                        checked = dynamicSupported && prefs.useDynamicColor,
+                        onCheckedChange = onSetUseDynamicColor,
+                        enabled = dynamicSupported,
+                        testTag = "settings_dynamic_color_toggle"
                     )
                 }
                 item(key = "wallpaper_toggle") {

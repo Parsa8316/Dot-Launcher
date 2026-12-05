@@ -107,7 +107,7 @@ fun LauncherRoot(
     }
 
     val durationMs = remember(uiState.preferences.animationLevel) {
-        resolveEffectiveAnimationMs(context, uiState.preferences.animationLevel, baseMs = 170)
+        resolveEffectiveAnimationMs(context, uiState.preferences.animationLevel, baseMs = 165)
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -228,6 +228,8 @@ fun LauncherRoot(
                             viewModel.openHomeSettings(homeSettingsFailedMsg)
                         },
                         onSetThemeMode = viewModel::setThemeMode,
+                        onSetAccentPalette = viewModel::setAccentPalette,
+                        onSetUseDynamicColor = viewModel::setUseDynamicColor,
                         onSetShowWallpaper = viewModel::setShowSystemWallpaper,
                         onOpenWallpaperPicker = {
                             viewModel.openWallpaperPicker(wallpaperFailedMsg)
@@ -259,13 +261,13 @@ fun LauncherRoot(
                         onHideApp = { app ->
                             viewModel.hideApp(
                                 app,
-                                context.getString(R.string.action_app_hidden, app.label.uppercase())
+                                context.getString(R.string.action_app_hidden, app.label)
                             )
                         },
                         onUnhideApp = { app ->
                             viewModel.unhideApp(
                                 app,
-                                context.getString(R.string.action_app_unhidden, app.label.uppercase())
+                                context.getString(R.string.action_app_unhidden, app.label)
                             )
                         },
                         onBack = viewModel::openSettings
@@ -335,7 +337,7 @@ fun LauncherRoot(
                 onHideApp = {
                     viewModel.hideApp(
                         contextApp,
-                        context.getString(R.string.action_app_hidden, contextApp.label.uppercase())
+                        context.getString(R.string.action_app_hidden, contextApp.label)
                     )
                 },
                 onAppInfo = {

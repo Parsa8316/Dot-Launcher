@@ -266,7 +266,7 @@ fun AppDrawerScreen(
                 ),
                 shape = RoundedCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    focusedBorderColor = MaterialTheme.colorScheme.secondary,
                     unfocusedBorderColor = MaterialTheme.colorScheme.outline,
                     focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -453,7 +453,7 @@ fun AppDrawerScreen(
                                         columns = GridCells.Fixed(prefs.drawerColumns),
                                         state = gridState,
                                         contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp),
-                                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(14.dp),
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         modifier = Modifier
                                             .fillMaxSize()
@@ -533,15 +533,19 @@ fun AppDrawerScreen(
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = MaterialTheme.colorScheme.secondary,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         modifier = Modifier
                             .align(Alignment.Center)
                             .size(72.dp)
+                            .testTag("drawer_fast_scroll_indicator")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Text(
                                 text = letter.toString(),
                                 style = MaterialTheme.typography.headlineMedium,
-                                color = MaterialTheme.colorScheme.onSecondary
+                                color = MaterialTheme.colorScheme.onSecondary,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -796,6 +800,8 @@ private fun FastAlphabetScroller(
                 Text(
                     text = letter.toString(),
                     style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    softWrap = false,
                     color = if (isActive) {
                         MaterialTheme.colorScheme.onSecondary
                     } else {

@@ -2,19 +2,19 @@
     <string name="app_name">Dot Launcher</string>
 
     <!-- Home Screen -->
-    <string name="home_apps_drawer_label">APPS</string>
-    <string name="home_swipe_up_hint">SWIPE UP FOR ALL APPS</string>
-    <string name="home_favorites_header">PINNED</string>
-    <string name="home_empty_grid_title">CLEAN CANVAS</string>
+    <string name="home_apps_drawer_label">Apps</string>
+    <string name="home_swipe_up_hint">Swipe up for all apps</string>
+    <string name="home_favorites_header">Pinned</string>
+    <string name="home_empty_grid_title">Clean Canvas</string>
     <string name="home_empty_grid_hint">Pin apps from the App Drawer or long-press Home to customize</string>
-    <string name="home_open_drawer_action">BROWSE APPS</string>
-    <string name="home_edit_mode_banner">EDIT MODE // DRAG OR TAP TO REORDER</string>
-    <string name="home_edit_done">DONE</string>
+    <string name="home_open_drawer_action">Browse Apps</string>
+    <string name="home_edit_mode_banner">Edit Mode // Drag or tap to reorder</string>
+    <string name="home_edit_done">Done</string>
     <string name="home_add_app_cd">Pin app to home screen</string>
     <string name="home_open_settings_cd">Open launcher settings</string>
     <string name="home_open_drawer_cd">Open app drawer</string>
     <string name="home_customize_cd">Customize home screen</string>
-    <string name="home_set_default_banner">SET AS DEFAULT HOME</string>
+    <string name="home_set_default_banner">Set as default Home</string>
     <string name="home_dismiss_banner_cd">Dismiss default launcher banner</string>
     <string name="home_battery_charging_suffix">CHG</string>
     <string name="home_battery_full_suffix">MAX</string>
@@ -23,133 +23,146 @@
     <string name="home_clock_cd">Current time %1$s</string>
 
     <!-- Home Customization Sheet -->
-    <string name="customize_title">HOME // CUSTOMIZE</string>
-    <string name="customize_rearrange">REARRANGE HOME ICONS</string>
+    <string name="customize_title">Home // Customize</string>
+    <string name="customize_rearrange">Rearrange home icons</string>
     <string name="customize_rearrange_subtitle">Drag icons to reorder or remove pinned apps</string>
-    <string name="customize_wallpaper">SYSTEM WALLPAPER</string>
-    <string name="customize_wallpaper_change">CHANGE WALLPAPER</string>
-    <string name="customize_open_settings">ALL LAUNCHER SETTINGS</string>
+    <string name="customize_columns_format">%1$d col</string>
+    <string name="customize_wallpaper">System wallpaper</string>
+    <string name="customize_wallpaper_change">Change wallpaper</string>
+    <string name="customize_open_settings">All launcher settings</string>
     <string name="customize_close_cd">Close customization menu</string>
 
     <!-- App Drawer -->
-    <string name="drawer_title">ALL APPS</string>
-    <string name="drawer_count_format">%1$d APPS</string>
+    <string name="drawer_title">All Apps</string>
+    <string name="drawer_count_format">%1$d apps</string>
     <string name="drawer_back_cd">Return to home screen</string>
-    <string name="drawer_search_placeholder">SEARCH APPS...</string>
+    <string name="drawer_search_placeholder">Search apps...</string>
     <string name="drawer_clear_search_cd">Clear search query</string>
     <string name="drawer_toggle_layout_cd">Switch between grid and list layout</string>
-    <string name="drawer_pinned_badge">HOME</string>
-    <string name="drawer_dock_badge">DOCK</string>
-    <string name="drawer_filter_prefix">SECTION:</string>
+    <string name="drawer_pinned_badge">Home</string>
+    <string name="drawer_dock_badge">Dock</string>
+    <string name="drawer_filter_prefix">Section:</string>
     <string name="drawer_clear_filter_cd">Clear letter filter</string>
-    <string name="drawer_empty_search">NO APPS MATCH YOUR QUERY</string>
-    <string name="drawer_empty_apps">NO LAUNCHABLE APPS FOUND</string>
-    <string name="drawer_reset_filters">CLEAR SEARCH</string>
-    <string name="drawer_loading">INDEXING INSTALLED APPS...</string>
-    <string name="drawer_error_title">UNABLE TO LOAD INSTALLED APPS</string>
+    <string name="drawer_empty_search">No apps match your query</string>
+    <string name="drawer_empty_apps">No launchable apps found</string>
+    <string name="drawer_reset_filters">Clear search</string>
+    <string name="drawer_loading">Indexing installed apps...</string>
+    <string name="drawer_error_title">Unable to load installed apps</string>
     <string name="drawer_error_subtitle">Android could not return the app list right now. Check permissions or try again.</string>
-    <string name="drawer_error_refresh_banner">COULD NOT REFRESH APPS // SHOWING LAST LIST</string>
-    <string name="drawer_retry">RETRY</string>
+    <string name="drawer_error_refresh_banner">Could not refresh apps // showing last list</string>
+    <string name="drawer_retry">Retry</string>
     <string name="drawer_fast_scroll_cd">Fast alphabetical scroll index</string>
 
     <!-- App Context Actions -->
-    <string name="action_shortcuts_header">APP SHORTCUTS</string>
-    <string name="action_pin_to_home">PIN TO HOME SCREEN</string>
-    <string name="action_unpin_from_home">REMOVE FROM HOME SCREEN</string>
-    <string name="action_add_to_dock">ADD TO FAVORITES DOCK</string>
-    <string name="action_remove_from_dock">REMOVE FROM FAVORITES DOCK</string>
-    <string name="action_move_earlier">MOVE EARLIER</string>
-    <string name="action_move_later">MOVE LATER</string>
-    <string name="action_hide_app">HIDE FROM APP DRAWER</string>
-    <string name="action_unhide_app">UNHIDE APP</string>
-    <string name="action_open_app_info">APP INFO</string>
-    <string name="action_uninstall_app">UNINSTALL</string>
-    <string name="action_home_full">HOME GRID FULL (%1$d/%1$d). REMOVE AN APP FIRST.</string>
-    <string name="action_dock_full">FAVORITES DOCK FULL (%1$d/%1$d). REMOVE AN APP FIRST.</string>
-    <string name="action_app_hidden">%1$s HIDDEN FROM DRAWER</string>
-    <string name="action_app_unhidden">%1$s RESTORED TO DRAWER</string>
+    <string name="action_shortcuts_header">App shortcuts</string>
+    <string name="action_pin_to_home">Pin to home screen</string>
+    <string name="action_unpin_from_home">Remove from home screen</string>
+    <string name="action_add_to_dock">Add to favorites dock</string>
+    <string name="action_remove_from_dock">Remove from favorites dock</string>
+    <string name="action_move_earlier">Move earlier</string>
+    <string name="action_move_later">Move later</string>
+    <string name="action_hide_app">Hide from App Drawer</string>
+    <string name="action_unhide_app">Unhide app</string>
+    <string name="action_open_app_info">App info</string>
+    <string name="action_uninstall_app">Uninstall</string>
+    <string name="action_home_full">Home grid full (%1$d/%1$d). Remove an app first.</string>
+    <string name="action_dock_full">Favorites dock full (%1$d/%1$d). Remove an app first.</string>
+    <string name="action_app_hidden">%1$s hidden from drawer</string>
+    <string name="action_app_unhidden">%1$s restored to drawer</string>
 
     <!-- Settings Screen -->
-    <string name="settings_title">DOT LAUNCHER // CONFIG</string>
+    <string name="settings_title">Dot Launcher // Config</string>
     <string name="settings_back_cd">Return to previous screen</string>
-    <string name="settings_section_launcher">LAUNCHER STATUS</string>
-    <string name="settings_section_appearance">APPEARANCE &amp; ICONS</string>
-    <string name="settings_section_layout">GRID &amp; LAYOUT</string>
-    <string name="settings_section_widgets">HOME WIDGETS</string>
-    <string name="settings_section_gestures">GESTURES &amp; MOTION</string>
-    <string name="settings_section_apps">APPLICATION MANAGEMENT</string>
-    <string name="settings_section_performance">ARCHITECTURE &amp; TELEMETRY</string>
+    <string name="settings_section_launcher">Launcher Status</string>
+    <string name="settings_section_appearance">Appearance &amp; Icons</string>
+    <string name="settings_section_layout">Grid &amp; Layout</string>
+    <string name="settings_section_widgets">Home Widgets</string>
+    <string name="settings_section_gestures">Gestures &amp; Motion</string>
+    <string name="settings_section_apps">Application Management</string>
+    <string name="settings_section_performance">Architecture &amp; Telemetry</string>
 
-    <string name="settings_default_home_active">ACTIVE DEFAULT LAUNCHER</string>
-    <string name="settings_default_home_inactive">NOT SET AS DEFAULT HOME</string>
-    <string name="settings_default_home_button">SET AS DEFAULT HOME APP</string>
-    <string name="settings_default_home_manage">MANAGE HOME APPS</string>
+    <string name="settings_default_home_active">Active default launcher</string>
+    <string name="settings_default_home_inactive">Not set as default home</string>
+    <string name="settings_default_home_button">Set as default home app</string>
+    <string name="settings_default_home_manage">Manage home apps</string>
 
-    <string name="settings_theme_title">COLOR THEME</string>
+    <string name="settings_theme_title">Color theme</string>
     <string name="settings_theme_dark">AMOLED</string>
-    <string name="settings_theme_light">LIGHT</string>
-    <string name="settings_theme_system">SYSTEM</string>
+    <string name="settings_theme_light">Light</string>
+    <string name="settings_theme_system">System</string>
 
-    <string name="settings_wallpaper_title">SYSTEM WALLPAPER BACKGROUND</string>
+    <string name="settings_accent_title">Accent palette</string>
+    <string name="settings_accent_subtitle_dynamic">Used when Dynamic Color is off or unavailable</string>
+    <string name="settings_accent_red">Nothing Red</string>
+    <string name="settings_accent_blue">Electric Blue</string>
+    <string name="settings_accent_amber">Soft Amber</string>
+
+    <string name="settings_dynamic_color_title">Dynamic Color (Android 12+)</string>
+    <string name="settings_dynamic_color_subtitle">Adapt launcher accent from wallpaper while preserving original app icon colors</string>
+    <string name="settings_dynamic_color_unsupported">Requires Android 12 or newer; using selected accent palette</string>
+
+    <string name="settings_wallpaper_title">System wallpaper background</string>
     <string name="settings_wallpaper_subtitle">Off uses pure #000000 AMOLED black in dark mode</string>
-    <string name="settings_wallpaper_picker_button">PICK ANDROID WALLPAPER</string>
+    <string name="settings_wallpaper_picker_button">Pick Android wallpaper</string>
 
-    <string name="settings_mono_icons_title">MONOCHROME ICON FILTER</string>
+    <string name="settings_mono_icons_title">Monochrome icon filter</string>
     <string name="settings_mono_icons_subtitle">Optional grayscale filter (off by default for original colorful icons)</string>
 
-    <string name="settings_icon_labels_title">SHOW ICON LABELS</string>
+    <string name="settings_icon_labels_title">Show icon labels</string>
     <string name="settings_icon_labels_subtitle">Display app names beneath icons on Home and Drawer</string>
 
-    <string name="settings_home_columns_title">HOME SCREEN COLUMNS</string>
-    <string name="settings_drawer_layout_title">APP DRAWER LAYOUT</string>
-    <string name="settings_drawer_layout_grid">GRID</string>
-    <string name="settings_drawer_layout_list">LIST</string>
-    <string name="settings_drawer_columns_title">APP DRAWER COLUMNS</string>
+    <string name="settings_home_columns_title">Home screen columns</string>
+    <string name="settings_drawer_layout_title">App drawer layout</string>
+    <string name="settings_drawer_layout_grid">Grid</string>
+    <string name="settings_drawer_layout_list">List</string>
+    <string name="settings_drawer_columns_title">App drawer columns</string>
 
-    <string name="settings_icon_size_title">ICON GRID SIZE</string>
+    <string name="settings_icon_size_title">Icon grid size</string>
     <string name="settings_icon_size_small">SM</string>
     <string name="settings_icon_size_medium">MD</string>
     <string name="settings_icon_size_large">LG</string>
 
-    <string name="settings_clock_visible_title">SHOW CLOCK WIDGET</string>
+    <string name="settings_clock_visible_title">Show clock widget</string>
     <string name="settings_clock_visible_subtitle">Dot-matrix time display on Home screen</string>
-    <string name="settings_24h_clock_title">24-HOUR CLOCK</string>
+    <string name="settings_24h_clock_title">24-hour clock</string>
     <string name="settings_24h_clock_subtitle">Use 24-hour digital format</string>
-    <string name="settings_date_visible_title">SHOW DATE &amp; BATTERY</string>
+    <string name="settings_date_visible_title">Show date &amp; battery</string>
     <string name="settings_date_visible_subtitle">Display day, date, and passive battery readout</string>
 
-    <string name="settings_auto_focus_title">AUTO-FOCUS DRAWER SEARCH</string>
+    <string name="settings_auto_focus_title">Auto-focus drawer search</string>
     <string name="settings_auto_focus_subtitle">Open keyboard immediately when opening App Drawer</string>
-    <string name="settings_swipe_down_title">SWIPE DOWN GESTURE</string>
-    <string name="settings_swipe_down_search">SEARCH</string>
-    <string name="settings_swipe_down_notifications">NOTIF</string>
-    <string name="settings_swipe_down_off">OFF</string>
-    <string name="settings_swipe_down_note">Android 12-15 restricts direct notification shade expansion without Accessibility permissions; NOTIF opens system notification controls.</string>
+    <string name="settings_swipe_down_title">Swipe down gesture</string>
+    <string name="settings_swipe_down_search">Search</string>
+    <string name="settings_swipe_down_notifications">Notif</string>
+    <string name="settings_swipe_down_off">Off</string>
+    <string name="settings_swipe_down_note">Android 12-15 restricts direct notification shade expansion without Accessibility permissions; Notif opens system notification controls.</string>
 
-    <string name="settings_animations_title">ANIMATION LEVEL</string>
-    <string name="settings_anim_standard">SMOOTH</string>
-    <string name="settings_anim_reduced">REDUCED</string>
-    <string name="settings_anim_off">OFF</string>
+    <string name="settings_animations_title">Animation level</string>
+    <string name="settings_anim_standard">Smooth</string>
+    <string name="settings_anim_reduced">Reduced</string>
+    <string name="settings_anim_off">Off</string>
 
-    <string name="settings_hidden_apps_title">HIDDEN APPLICATIONS</string>
+    <string name="settings_hidden_apps_title">Hidden applications</string>
     <string name="settings_hidden_apps_subtitle">%1$d hidden from App Drawer</string>
-    <string name="settings_reset_title">RESET LAUNCHER SETTINGS</string>
+    <string name="settings_reset_title">Reset launcher settings</string>
     <string name="settings_reset_subtitle">Restore default layout, colorful icons, and unhide all apps</string>
-    <string name="settings_reset_confirm_title">RESET DOT LAUNCHER?</string>
+    <string name="settings_reset_confirm_title">Reset Dot Launcher?</string>
     <string name="settings_reset_confirm_body">All home pins, dock favorites, hidden apps, and display preferences will return to defaults.</string>
-    <string name="settings_reset_confirm_action">RESET</string>
-    <string name="settings_cancel_action">CANCEL</string>
-    <string name="settings_reset_done">LAUNCHER SETTINGS RESET</string>
+    <string name="settings_reset_confirm_action">Reset</string>
+    <string name="settings_cancel_action">Cancel</string>
+    <string name="settings_reset_done">Launcher settings reset</string>
 
-    <string name="settings_telemetry_format">APPS: %1$d // ICONS: %2$d (%3$s / %4$s)</string>
-    <string name="settings_telemetry_detail">v1.1.0 // LIFECYCLE-BOUND RECEIVERS // 0 BG SERVICES</string>
+    <string name="settings_telemetry_format">Apps: %1$d // Icons: %2$d (%3$s / %4$s)</string>
+    <string name="settings_telemetry_detail">v1.2.0 // Lifecycle-bound receivers // 0 BG services</string>
 
     <!-- Hidden Apps Screen -->
-    <string name="hidden_apps_title">HIDDEN APPS</string>
-    <string name="hidden_apps_empty">NO HIDDEN APPLICATIONS</string>
+    <string name="hidden_apps_title">Hidden Apps</string>
+    <string name="hidden_apps_empty">No hidden applications</string>
     <string name="hidden_apps_empty_hint">Long-press any app in the App Drawer and choose Hide from App Drawer.</string>
-    <string name="hidden_apps_section_hidden">CURRENTLY HIDDEN</string>
-    <string name="hidden_apps_section_visible">HIDE AN APPLICATION</string>
+    <string name="hidden_apps_section_hidden">Currently Hidden</string>
+    <string name="hidden_apps_section_visible">Hide an Application</string>
+    <string name="hidden_apps_hide_button">Hide</string>
+    <string name="hidden_apps_unhide_button">Unhide</string>
 
     <!-- Errors & Notices -->
     <string name="error_launch_failed">Unable to launch %1$s</string>

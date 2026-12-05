@@ -24,11 +24,14 @@ import com.example.model.AppShortcutItem
 import com.example.model.LauncherTelemetry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.text.Collator
 import java.text.Normalizer
@@ -60,10 +63,23 @@ interface AppRepository {
     fun release()
 }
 
-class AndroidAppRepository(
+class AndroidAppRepository private constructor(
     context: Context,
-    private val iconCache: AppIconCache = AppIconCache(LauncherTelemetry.DEFAULT_ICON_CACHE_BUDGET_BYTES)
+    private val iconCache: AppIconCache,
+    private val customIconDecoder: ((AppInfo) -> CachedIconEntry?)?,
+    @Suppress("UNUSED_PARAMETER") privateTag: Boolean
 ) : AppRepository {
+
+    constructor(
+        context: Context,
+        iconCache: AppIconCache = AppIconCache(LauncherTelemetry.DEFAULT_ICON_CACHE_BUDGET_BYTES)
+    ) : this(context, iconCache, null, false)
+
+    internal constructor(
+        context: Context,
+        iconCache: AppIconCache,
+        iconDecoder: (AppInfo) -> CachedIconEntry?
+    ) : this(context, iconCache, iconDecoder, true)
 
     private val appContext = context.applicationContext
     private val packageManager: PackageManager = appContext.packageManager
@@ -213,37 +229,65 @@ class AndroidAppRepository(
     override fun getCachedIcon(componentKey: String): ImageBitmap? = iconCache.get(componentKey)
 
     override suspend fun loadAppIcon(app: AppInfo): ImageBitmap? {
-        iconCache.get(app.componentKey)?.let { return it }
+        val expectedRevision = app.iconRevision
+        iconCache.getIfRevisionMatches(app.packageName, expectedRevision, app.componentKey)
+            ?.let { return it }
 
-        val loadKey = "${app.componentKey}#${app.iconRevision}"
+        if (iconCache.getRevision(app.packageName) != expectedRevision) {
+            return null
+        }
+
+        val loadKey = "${app.componentKey}#$expectedRevision"
+        var created = false
         val deferred = inFlightIconLoads.computeIfAbsent(loadKey) {
-            iconLoaderScope.async {
+            created = true
+            iconLoaderScope.async(start = CoroutineStart.LAZY) {
                 try {
-                    iconCache.get(app.componentKey)?.let { return@async it }
-                    val decoded = decodeIconEntry(app)
-                    if (decoded != null) {
-                        // Only cache if package revision did not change mid-decode
-                        if (iconCache.getRevision(app.packageName) == app.iconRevision) {
-                            iconCache.put(app.componentKey, decoded)
-                        }
-                        decoded.bitmap
-                    } else {
-                        null
+                    iconCache.getIfRevisionMatches(
+                        app.packageName,
+                        expectedRevision,
+                        app.componentKey
+                    )?.let { return@async it }
+
+                    if (iconCache.getRevision(app.packageName) != expectedRevision) {
+                        return@async null
                     }
+
+                    val decoded = customIconDecoder?.invoke(app) ?: decodeIconEntry(app)
+                        ?: return@async null
+
+                    val inserted = iconCache.putIfRevisionMatches(
+                        packageName = app.packageName,
+                        expectedRevision = expectedRevision,
+                        componentKey = app.componentKey,
+                        entry = decoded
+                    )
+                    if (inserted) decoded.bitmap else null
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (_: Throwable) {
                     null
-                } finally {
-                    inFlightIconLoads.remove(loadKey)
                 }
             }
         }
 
+        if (created) {
+            deferred.invokeOnCompletion {
+                inFlightIconLoads.remove(loadKey, deferred)
+            }
+            deferred.start()
+        }
+
         return try {
-            deferred.await()
+            val bitmap = deferred.await()
+            if (bitmap != null && iconCache.getRevision(app.packageName) == expectedRevision) {
+                bitmap
+            } else {
+                null
+            }
         } catch (ce: CancellationException) {
-            throw ce
+            currentCoroutineContext().ensureActive()
+            null
         } catch (_: Throwable) {
             null
         }
@@ -286,18 +330,22 @@ class AndroidAppRepository(
 
     private fun cancelInFlightForPackage(packageName: String) {
         val prefix = "$packageName/"
-        val keys = inFlightIconLoads.keys.filter { it.startsWith(prefix) }
-        for (key in keys) {
-            inFlightIconLoads.remove(key)?.cancel()
+        for ((key, deferred) in inFlightIconLoads) {
+            if (key.startsWith(prefix) && inFlightIconLoads.remove(key, deferred)) {
+                deferred.cancel()
+            }
         }
     }
 
     private fun cancelAllInFlightLoads() {
-        val keys = inFlightIconLoads.keys.toList()
-        for (key in keys) {
-            inFlightIconLoads.remove(key)?.cancel()
+        for ((key, deferred) in inFlightIconLoads) {
+            if (inFlightIconLoads.remove(key, deferred)) {
+                deferred.cancel()
+            }
         }
     }
+
+    internal fun inFlightLoadCount(): Int = inFlightIconLoads.size
 
     override fun launchApp(app: AppInfo): Result<Unit> = runCatching {
         val component = ComponentName(app.packageName, app.activityName)

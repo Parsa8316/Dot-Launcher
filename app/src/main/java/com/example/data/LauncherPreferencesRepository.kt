@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.model.AccentPalette
 import com.example.model.AnimationLevel
 import com.example.model.DrawerLayoutMode
 import com.example.model.IconSizeOption
@@ -30,6 +31,8 @@ class LauncherPreferencesRepository(
 
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val ACCENT_PALETTE = stringPreferencesKey("accent_palette")
+        val USE_DYNAMIC_COLOR = booleanPreferencesKey("use_dynamic_color")
         val HOME_COLUMNS = intPreferencesKey("home_columns")
         val DRAWER_COLUMNS = intPreferencesKey("drawer_columns")
         val DRAWER_LAYOUT = stringPreferencesKey("drawer_layout")
@@ -57,6 +60,8 @@ class LauncherPreferencesRepository(
 
         LauncherPreferences(
             themeMode = enumOrDefault(prefs[Keys.THEME_MODE], ThemeMode.DARK),
+            accentPalette = enumOrDefault(prefs[Keys.ACCENT_PALETTE], AccentPalette.NOTHING_RED),
+            useDynamicColor = prefs[Keys.USE_DYNAMIC_COLOR] ?: false,
             homeColumns = (prefs[Keys.HOME_COLUMNS] ?: 4).coerceIn(3, 5),
             drawerColumns = (prefs[Keys.DRAWER_COLUMNS] ?: 4).coerceIn(3, 5),
             drawerLayout = enumOrDefault(prefs[Keys.DRAWER_LAYOUT], DrawerLayoutMode.GRID),
@@ -111,6 +116,14 @@ class LauncherPreferencesRepository(
 
     suspend fun setThemeMode(mode: ThemeMode) {
         dataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setAccentPalette(palette: AccentPalette) {
+        dataStore.edit { it[Keys.ACCENT_PALETTE] = palette.name }
+    }
+
+    suspend fun setUseDynamicColor(enabled: Boolean) {
+        dataStore.edit { it[Keys.USE_DYNAMIC_COLOR] = enabled }
     }
 
     suspend fun setHomeColumns(columns: Int) {

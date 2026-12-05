@@ -1,0 +1,176 @@
+<resources>
+    <string name="app_name">دات لانچر</string>
+
+    <!-- صفحه خانه -->
+    <string name="home_apps_drawer_label">برنامه‌ها</string>
+    <string name="home_swipe_up_hint">برای همه برنامه‌ها به بالا بکشید</string>
+    <string name="home_favorites_header">سنجاق‌شده</string>
+    <string name="home_empty_grid_title">صفحه خلوت</string>
+    <string name="home_empty_grid_hint">برنامه‌ها را از کشوی برنامه‌ها سنجاق کنید یا برای شخصی‌سازی صفحه خانه را لمس طولانی کنید</string>
+    <string name="home_open_drawer_action">مرور برنامه‌ها</string>
+    <string name="home_edit_mode_banner">حالت ویرایش // برای جابه‌جایی بکشید یا ضربه بزنید</string>
+    <string name="home_edit_done">انجام شد</string>
+    <string name="home_add_app_cd">سنجاق کردن برنامه به صفحه خانه</string>
+    <string name="home_open_settings_cd">باز کردن تنظیمات لانچر</string>
+    <string name="home_open_drawer_cd">باز کردن کشوی برنامه‌ها</string>
+    <string name="home_customize_cd">شخصی‌سازی صفحه خانه</string>
+    <string name="home_set_default_banner">انتخاب به عنوان صفحه خانه پیش‌فرض</string>
+    <string name="home_dismiss_banner_cd">بستن بنر لانچر پیش‌فرض</string>
+    <string name="home_battery_charging_suffix">شارژ</string>
+    <string name="home_battery_full_suffix">پر</string>
+    <string name="home_battery_cd">باتری %1$d درصد</string>
+    <string name="home_battery_charging_cd">باتری %1$d درصد، در حال شارژ</string>
+    <string name="home_clock_cd">ساعت فعلی %1$s</string>
+
+    <!-- منوی شخصی‌سازی خانه -->
+    <string name="customize_title">خانه // شخصی‌سازی</string>
+    <string name="customize_rearrange">چیدمان دوباره آیکون‌های خانه</string>
+    <string name="customize_rearrange_subtitle">آیکون‌ها را برای جابه‌جایی بکشید یا برنامه‌های سنجاق‌شده را بردارید</string>
+    <string name="customize_columns_format">%1$d ستون</string>
+    <string name="customize_wallpaper">تصویر زمینه سیستم</string>
+    <string name="customize_wallpaper_change">تغییر تصویر زمینه</string>
+    <string name="customize_open_settings">همه تنظیمات لانچر</string>
+    <string name="customize_close_cd">بستن منوی شخصی‌سازی</string>
+
+    <!-- کشوی برنامه‌ها -->
+    <string name="drawer_title">همه برنامه‌ها</string>
+    <string name="drawer_count_format">%1$d برنامه</string>
+    <string name="drawer_back_cd">بازگشت به صفحه خانه</string>
+    <string name="drawer_search_placeholder">جستجوی برنامه‌ها...</string>
+    <string name="drawer_clear_search_cd">پاک کردن عبارت جستجو</string>
+    <string name="drawer_toggle_layout_cd">تغییر نمای شبکه‌ای و لیستی</string>
+    <string name="drawer_pinned_badge">خانه</string>
+    <string name="drawer_dock_badge">نوار پایین</string>
+    <string name="drawer_filter_prefix">بخش:</string>
+    <string name="drawer_clear_filter_cd">حذف فیلتر حرف</string>
+    <string name="drawer_empty_search">برنامه‌ای با این جستجو پیدا نشد</string>
+    <string name="drawer_empty_apps">هیچ برنامه قابل اجرایی پیدا نشد</string>
+    <string name="drawer_reset_filters">پاک کردن جستجو</string>
+    <string name="drawer_loading">در حال فهرست‌سازی برنامه‌های نصب‌شده...</string>
+    <string name="drawer_error_title">بارگذاری برنامه‌های نصب‌شده ناموفق بود</string>
+    <string name="drawer_error_subtitle">اندروید در حال حاضر نتوانست فهرست برنامه‌ها را برگرداند. مجوزها را بررسی کنید یا دوباره تلاش کنید.</string>
+    <string name="drawer_error_refresh_banner">به‌روزرسانی برنامه‌ها ناموفق بود // نمایش آخرین فهرست</string>
+    <string name="drawer_retry">تلاش دوباره</string>
+    <string name="drawer_fast_scroll_cd">پیمایش سریع الفبایی</string>
+
+    <!-- عملیات زمینه برنامه -->
+    <string name="action_shortcuts_header">میانبرهای برنامه</string>
+    <string name="action_pin_to_home">سنجاق به صفحه خانه</string>
+    <string name="action_unpin_from_home">حذف از صفحه خانه</string>
+    <string name="action_add_to_dock">افزودن به نوار برگزیده‌ها</string>
+    <string name="action_remove_from_dock">حذف از نوار برگزیده‌ها</string>
+    <string name="action_move_earlier">انتقال به قبل</string>
+    <string name="action_move_later">انتقال به بعد</string>
+    <string name="action_hide_app">پنهان کردن از کشوی برنامه‌ها</string>
+    <string name="action_unhide_app">نمایش دوباره برنامه</string>
+    <string name="action_open_app_info">اطلاعات برنامه</string>
+    <string name="action_uninstall_app">حذف نصب</string>
+    <string name="action_home_full">شبکه خانه پر است (%1$d/%1$d). ابتدا یک برنامه را بردارید.</string>
+    <string name="action_dock_full">نوار برگزیده‌ها پر است (%1$d/%1$d). ابتدا یک برنامه را بردارید.</string>
+    <string name="action_app_hidden">%1$s از کشو پنهان شد</string>
+    <string name="action_app_unhidden">%1$s به کشو بازگردانده شد</string>
+
+    <!-- صفحه تنظیمات -->
+    <string name="settings_title">دات لانچر // تنظیمات</string>
+    <string name="settings_back_cd">بازگشت به صفحه قبل</string>
+    <string name="settings_section_launcher">وضعیت لانچر</string>
+    <string name="settings_section_appearance">ظاهر و آیکون‌ها</string>
+    <string name="settings_section_layout">شبکه و چیدمان</string>
+    <string name="settings_section_widgets">ابزارک‌های خانه</string>
+    <string name="settings_section_gestures">ژست‌ها و حرکت</string>
+    <string name="settings_section_apps">مدیریت برنامه‌ها</string>
+    <string name="settings_section_performance">معماری و آمار کش</string>
+
+    <string name="settings_default_home_active">لانچر پیش‌فرض فعال است</string>
+    <string name="settings_default_home_inactive">به عنوان خانه پیش‌فرض تنظیم نشده</string>
+    <string name="settings_default_home_button">تنظیم به عنوان برنامه خانه پیش‌فرض</string>
+    <string name="settings_default_home_manage">مدیریت برنامه‌های خانه</string>
+
+    <string name="settings_theme_title">پوسته رنگی</string>
+    <string name="settings_theme_dark">امولد</string>
+    <string name="settings_theme_light">روشن</string>
+    <string name="settings_theme_system">سیستم</string>
+
+    <string name="settings_accent_title">پالت رنگ تاکیدی</string>
+    <string name="settings_accent_subtitle_dynamic">زمانی که رنگ پویا خاموش یا غیرفعال است استفاده می‌شود</string>
+    <string name="settings_accent_red">قرمز ناتینگ</string>
+    <string name="settings_accent_blue">آبی الکتریک</string>
+    <string name="settings_accent_amber">کهربایی ملایم</string>
+
+    <string name="settings_dynamic_color_title">رنگ پویا (اندروید ۱۲ به بالا)</string>
+    <string name="settings_dynamic_color_subtitle">تطبیق رنگ تاکیدی لانچر با تصویر زمینه بدون تغییر رنگ اصلی آیکون‌ها</string>
+    <string name="settings_dynamic_color_unsupported">نیازمند اندروید ۱۲ یا جدیدتر است؛ از پالت انتخاب‌شده استفاده می‌شود</string>
+
+    <string name="settings_wallpaper_title">پس‌زمینه تصویر سیستم</string>
+    <string name="settings_wallpaper_subtitle">در حالت خاموش و پوسته تیره از مشکی خالص #000000 امولد استفاده می‌شود</string>
+    <string name="settings_wallpaper_picker_button">انتخاب تصویر زمینه اندروید</string>
+
+    <string name="settings_mono_icons_title">فیلتر تک‌رنگ آیکون‌ها</string>
+    <string name="settings_mono_icons_subtitle">فیلتر خاکستری اختیاری (برای حفظ رنگ اصلی آیکون‌ها پیش‌فرض خاموش است)</string>
+
+    <string name="settings_icon_labels_title">نمایش نام آیکون‌ها</string>
+    <string name="settings_icon_labels_subtitle">نمایش نام برنامه‌ها در زیر آیکون‌ها در خانه و کشو</string>
+
+    <string name="settings_home_columns_title">ستون‌های صفحه خانه</string>
+    <string name="settings_drawer_layout_title">چیدمان کشوی برنامه‌ها</string>
+    <string name="settings_drawer_layout_grid">شبکه</string>
+    <string name="settings_drawer_layout_list">فهرست</string>
+    <string name="settings_drawer_columns_title">ستون‌های کشوی برنامه‌ها</string>
+
+    <string name="settings_icon_size_title">اندازه آیکون شبکه</string>
+    <string name="settings_icon_size_small">کوچک</string>
+    <string name="settings_icon_size_medium">متوسط</string>
+    <string name="settings_icon_size_large">بزرگ</string>
+
+    <string name="settings_clock_visible_title">نمایش ابزارک ساعت</string>
+    <string name="settings_clock_visible_subtitle">نمایش ساعت نقطه‌ای ماتریسی در صفحه خانه</string>
+    <string name="settings_24h_clock_title">ساعت ۲۴ ساعته</string>
+    <string name="settings_24h_clock_subtitle">استفاده از قالب دیجیتال ۲۴ ساعته</string>
+    <string name="settings_date_visible_title">نمایش تاریخ و باتری</string>
+    <string name="settings_date_visible_subtitle">نمایش روز، تاریخ و وضعیت غیرفعال باتری</string>
+
+    <string name="settings_auto_focus_title">تمرکز خودکار جستجوی کشو</string>
+    <string name="settings_auto_focus_subtitle">باز شدن خودکار صفحه‌کلید هنگام ورود به کشوی برنامه‌ها</string>
+    <string name="settings_swipe_down_title">ژست کشیدن به پایین</string>
+    <string name="settings_swipe_down_search">جستجو</string>
+    <string name="settings_swipe_down_notifications">اعلان‌ها</string>
+    <string name="settings_swipe_down_off">خاموش</string>
+    <string name="settings_swipe_down_note">اندروید ۱۲ تا ۱۵ باز کردن مستقیم پنل اعلان را بدون مجوز دسترسی محدود می‌کند؛ گزینه اعلان تنظیمات اعلان سیستم را باز می‌کند.</string>
+
+    <string name="settings_animations_title">سطح انیمیشن</string>
+    <string name="settings_anim_standard">روان</string>
+    <string name="settings_anim_reduced">کاهش‌یافته</string>
+    <string name="settings_anim_off">خاموش</string>
+
+    <string name="settings_hidden_apps_title">برنامه‌های پنهان‌شده</string>
+    <string name="settings_hidden_apps_subtitle">%1$d برنامه از کشو پنهان شده</string>
+    <string name="settings_reset_title">بازنشانی تنظیمات لانچر</string>
+    <string name="settings_reset_subtitle">بازگردانی چیدمان پیش‌فرض، آیکون‌های رنگی و نمایش همه برنامه‌ها</string>
+    <string name="settings_reset_confirm_title">بازنشانی دات لانچر؟</string>
+    <string name="settings_reset_confirm_body">همه برنامه‌های سنجاق‌شده خانه، نوار پایین، برنامه‌های پنهان و تنظیمات نمایشی به حالت اولیه برمی‌گردند.</string>
+    <string name="settings_reset_confirm_action">بازنشانی</string>
+    <string name="settings_cancel_action">لغو</string>
+    <string name="settings_reset_done">تنظیمات لانچر بازنشانی شد</string>
+
+    <string name="settings_telemetry_format">برنامه‌ها: %1$d // آیکون‌ها: %2$d (%3$s / %4$s)</string>
+    <string name="settings_telemetry_detail">نسخه ۱.۲.۰ // دریافت‌کننده‌های چرخه حیات // بدون سرویس پس‌زمینه</string>
+
+    <!-- صفحه برنامه‌های پنهان -->
+    <string name="hidden_apps_title">برنامه‌های پنهان</string>
+    <string name="hidden_apps_empty">هیچ برنامه پنهانی وجود ندارد</string>
+    <string name="hidden_apps_empty_hint">در کشوی برنامه‌ها روی هر برنامه لمس طولانی کنید و پنهان کردن از کشو را بزنید.</string>
+    <string name="hidden_apps_section_hidden">در حال حاضر پنهان</string>
+    <string name="hidden_apps_section_visible">پنهان کردن یک برنامه</string>
+    <string name="hidden_apps_hide_button">پنهان</string>
+    <string name="hidden_apps_unhide_button">نمایش</string>
+
+    <!-- خطاها و اعلان‌ها -->
+    <string name="error_launch_failed">امکان اجرای %1$s وجود ندارد</string>
+    <string name="error_shortcut_failed">امکان اجرای میانبر وجود ندارد</string>
+    <string name="error_app_info_failed">امکان باز کردن اطلاعات برنامه وجود ندارد</string>
+    <string name="error_uninstall_failed">امکان درخواست حذف نصب وجود ندارد</string>
+    <string name="error_home_settings_failed">امکان باز کردن تنظیمات صفحه خانه وجود ندارد</string>
+    <string name="error_wallpaper_failed">امکان باز کردن انتخابگر تصویر زمینه وجود ندارد</string>
+    <string name="error_notifications_failed">برای دیدن اعلان‌ها از لبه بالا به پایین بکشید</string>
+    <string name="notice_notification_fallback">در حال باز کردن تنظیمات اعلان‌ها (اندروید ۱۲ به بالا باز کردن مستقیم را محدود می‌کند)</string>
+</resources>

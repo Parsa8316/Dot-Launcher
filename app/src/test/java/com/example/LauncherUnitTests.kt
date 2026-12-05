@@ -15,6 +15,7 @@ import com.example.data.AppIconCache
 import com.example.data.AppRepository
 import com.example.data.CachedIconEntry
 import com.example.data.LauncherPreferencesRepository
+import com.example.model.AccentPalette
 import com.example.model.AppInfo
 import com.example.model.AppShortcutItem
 import com.example.model.DrawerLayoutMode
@@ -118,9 +119,15 @@ class LauncherUnitTests {
                 iconDecodeCalls.incrementAndGet()
                 iconDelayGate?.await()
                 val bitmap = TestImageBitmap(16, 16)
-                fakeCache.put(app.componentKey, CachedIconEntry(bitmap, 16 * 16 * 4))
-                deferred.complete(bitmap)
-                bitmap
+                val inserted = fakeCache.putIfRevisionMatches(
+                    packageName = app.packageName,
+                    expectedRevision = app.iconRevision,
+                    componentKey = app.componentKey,
+                    entry = CachedIconEntry(bitmap, 16 * 16 * 4)
+                )
+                val result = if (inserted) bitmap else null
+                deferred.complete(result)
+                result
             } finally {
                 synchronized(inFlight) { inFlight.remove(app.componentKey) }
             }
@@ -246,11 +253,54 @@ class LauncherUnitTests {
             repo.resetAllPreferences()
             val reset = repo.preferencesFlow.first()
             assertEquals(ThemeMode.DARK, reset.themeMode)
+            assertEquals(AccentPalette.NOTHING_RED, reset.accentPalette)
+            assertFalse(reset.useDynamicColor)
             assertEquals(4, reset.homeColumns)
             assertEquals(DrawerLayoutMode.GRID, reset.drawerLayout)
             assertFalse(reset.monochromeIcons)
             assertTrue(reset.showClock)
             assertTrue(reset.hiddenPackages.isEmpty())
+        }
+
+    @Test
+    fun `v1_2 accent palette and dynamic color persist, migrate safely, and handle unknown enum values`() =
+        runTest(testDispatcher) {
+            val dataStore = PreferenceDataStoreFactory.create(
+                scope = backgroundScope,
+                produceFile = { tempFolder.newFile("v12_prefs.preferences_pb") }
+            )
+
+            // Simulate v1.1 stored prefs plus an unknown/corrupted accent_palette string
+            dataStore.edit { prefs ->
+                prefs[intPreferencesKey("home_columns")] = 3
+                prefs[booleanPreferencesKey("monochrome_drawer_icons")] = false
+                prefs[stringPreferencesKey("accent_palette")] = "UNKNOWN_FUTURE_PALETTE"
+            }
+
+            val repo = LauncherPreferencesRepository(dataStore)
+            val migrated = repo.preferencesFlow.first()
+            assertEquals(3, migrated.homeColumns)
+            assertFalse(migrated.monochromeIcons)
+            assertEquals(AccentPalette.NOTHING_RED, migrated.accentPalette)
+            assertFalse(migrated.useDynamicColor)
+
+            // Update via ViewModel
+            val vm = LauncherViewModel(FakeAppRepository(createTestApps()), repo)
+            advanceUntilIdle()
+
+            vm.setAccentPalette(AccentPalette.ELECTRIC_BLUE)
+            vm.setUseDynamicColor(true)
+            val updated = vm.uiState.first {
+                it.preferences.accentPalette == AccentPalette.ELECTRIC_BLUE &&
+                    it.preferences.useDynamicColor
+            }
+            assertEquals(AccentPalette.ELECTRIC_BLUE, updated.preferences.accentPalette)
+            assertTrue(updated.preferences.useDynamicColor)
+            assertEquals(3, updated.preferences.homeColumns)
+
+            vm.setAccentPalette(AccentPalette.SOFT_AMBER)
+            val amber = vm.uiState.first { it.preferences.accentPalette == AccentPalette.SOFT_AMBER }
+            assertEquals(AccentPalette.SOFT_AMBER, amber.preferences.accentPalette)
         }
 
     // --- PART B: Byte-Aware Icon Cache, Invalidation & Fallback ---
@@ -263,7 +313,9 @@ class LauncherUnitTests {
 
         for (i in 1..6) {
             val bmp = TestImageBitmap(8, 8)
-            cache.put("pkg.$i/.Main", CachedIconEntry(bmp, entrySizeBytes))
+            assertTrue(
+                cache.putIfRevisionMatches("pkg.$i", 0, "pkg.$i/.Main", CachedIconEntry(bmp, entrySizeBytes))
+            )
         }
 
         assertTrue(
@@ -280,8 +332,8 @@ class LauncherUnitTests {
         val cache = AppIconCache(maxBytes = 512L * 1024L)
         val bmpA = TestImageBitmap(8, 8)
         val bmpB = TestImageBitmap(8, 8)
-        cache.put("com.foo/.Main", CachedIconEntry(bmpA, 4096))
-        cache.put("com.bar/.Main", CachedIconEntry(bmpB, 4096))
+        assertTrue(cache.putIfRevisionMatches("com.foo", 0, "com.foo/.Main", CachedIconEntry(bmpA, 4096)))
+        assertTrue(cache.putIfRevisionMatches("com.bar", 0, "com.bar/.Main", CachedIconEntry(bmpB, 4096)))
 
         assertEquals(0, cache.getRevision("com.foo"))
         assertEquals(0, cache.getRevision("com.bar"))

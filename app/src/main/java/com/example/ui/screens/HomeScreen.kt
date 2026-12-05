@@ -51,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +66,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -72,6 +74,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.AppInfo
@@ -145,6 +148,7 @@ fun HomeScreen(
             .testTag("home_screen")
     ) {
         val isWideLayout = maxWidth > 620.dp && maxWidth > maxHeight
+        val isCompactClockSpace = maxWidth < 360.dp || maxHeight < 600.dp
 
         Column(
             modifier = Modifier
@@ -198,6 +202,7 @@ fun HomeScreen(
                             DotClockWidget(
                                 clock = uiState.clock,
                                 use24Hour = prefs.use24HourClock,
+                                compact = isCompactClockSpace,
                                 onClick = onClockTap
                             )
                         }
@@ -225,17 +230,18 @@ fun HomeScreen(
                 }
             } else {
                 if (prefs.showClock) {
-                    Spacer(modifier = Modifier.height(22.dp))
+                    Spacer(modifier = Modifier.height(18.dp))
                     DotClockWidget(
                         clock = uiState.clock,
                         use24Hour = prefs.use24HourClock,
+                        compact = isCompactClockSpace,
                         onClick = onClockTap
                     )
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
                     DotPatternDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
 
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
                 HomePinnedGrid(
                     homeApps = homeApps,
@@ -507,6 +513,7 @@ private fun EditModeBanner(onDone: () -> Unit) {
 private fun DotClockWidget(
     clock: ClockState,
     use24Hour: Boolean,
+    compact: Boolean,
     onClick: () -> Unit
 ) {
     val hourText = if (use24Hour) clock.hour24 else clock.hour12
@@ -514,40 +521,56 @@ private fun DotClockWidget(
         R.string.home_clock_cd,
         if (use24Hour) "${clock.hour24}:${clock.minute}" else "${clock.hour12}:${clock.minute} ${clock.amPm}"
     )
+    val clockTextStyle = if (compact) {
+        MaterialTheme.typography.displayMedium
+    } else {
+        MaterialTheme.typography.displayLarge
+    }
 
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 4.dp, horizontal = 2.dp)
-            .testTag("home_clock_widget")
-            .semantics { contentDescription = timeDescription },
-        verticalAlignment = Alignment.Bottom
-    ) {
-        Text(
-            text = hourText,
-            style = MaterialTheme.typography.displayLarge,
-            color = MaterialTheme.colorScheme.onBackground
-        )
-        Text(
-            text = ":",
-            style = MaterialTheme.typography.displayLarge,
-            color = MaterialTheme.colorScheme.secondary,
-            modifier = Modifier.padding(horizontal = 3.dp)
-        )
-        Text(
-            text = clock.minute,
-            style = MaterialTheme.typography.displayLarge,
-            color = MaterialTheme.colorScheme.onBackground
-        )
-        if (!use24Hour) {
-            Spacer(modifier = Modifier.width(8.dp))
+    // Digital time digits (HH:MM) always read left-to-right even in RTL locales
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .clickable(onClick = onClick)
+                .padding(vertical = 4.dp, horizontal = 4.dp)
+                .testTag("home_clock_widget")
+                .semantics { contentDescription = timeDescription },
+            verticalAlignment = Alignment.Bottom
+        ) {
             Text(
-                text = clock.amPm,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(bottom = 14.dp)
+                text = hourText,
+                style = clockTextStyle,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                softWrap = false
             )
+            Text(
+                text = ":",
+                style = clockTextStyle,
+                color = MaterialTheme.colorScheme.secondary,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(horizontal = 3.dp)
+            )
+            Text(
+                text = clock.minute,
+                style = clockTextStyle,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                softWrap = false
+            )
+            if (!use24Hour) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = clock.amPm,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(bottom = if (compact) 10.dp else 13.dp)
+                )
+            }
         }
     }
 }
@@ -686,7 +709,7 @@ private fun HomePinnedGrid(
             .then(dragModifier)
             .testTag("home_app_grid"),
         contentPadding = PaddingValues(vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         itemsIndexed(
@@ -780,16 +803,18 @@ private fun FavoritesDock(
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Text(
             text = stringResource(R.string.home_swipe_up_hint),
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.68f)
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
 
         Surface(
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(22.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.90f),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             modifier = Modifier
@@ -799,7 +824,7 @@ private fun FavoritesDock(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
@@ -809,7 +834,7 @@ private fun FavoritesDock(
                         getCachedIcon = getCachedIcon,
                         loadIcon = loadIcon,
                         monochromeIcons = monochromeIcons,
-                        iconSize = 50.dp,
+                        iconSize = 46.dp,
                         showLabel = false,
                         onTap = { onAppTap(app) },
                         onLongPress = { onAppLongPress(app) },
@@ -927,7 +952,9 @@ private fun HomeCustomizeSheet(
 
             DotSegmentedSelector(
                 title = stringResource(R.string.settings_home_columns_title),
-                options = LauncherUiState.SUPPORTED_COLUMNS.map { it to "${it} COL" },
+                options = LauncherUiState.SUPPORTED_COLUMNS.map {
+                    it to stringResource(R.string.customize_columns_format, it)
+                },
                 selected = prefs.homeColumns,
                 onSelect = onSelectColumns,
                 testTagPrefix = "customize_home_cols"

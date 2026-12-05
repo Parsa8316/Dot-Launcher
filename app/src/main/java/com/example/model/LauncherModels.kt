@@ -9,6 +9,12 @@ enum class ThemeMode {
     SYSTEM
 }
 
+enum class AccentPalette {
+    NOTHING_RED,
+    ELECTRIC_BLUE,
+    SOFT_AMBER
+}
+
 enum class DrawerLayoutMode {
     GRID,
     LIST
@@ -94,6 +100,8 @@ data class LauncherTelemetry(
 @Immutable
 data class LauncherPreferences(
     val themeMode: ThemeMode = ThemeMode.DARK,
+    val accentPalette: AccentPalette = AccentPalette.NOTHING_RED,
+    val useDynamicColor: Boolean = false,
     val homeColumns: Int = 4,
     val drawerColumns: Int = 4,
     val drawerLayout: DrawerLayoutMode = DrawerLayoutMode.GRID,

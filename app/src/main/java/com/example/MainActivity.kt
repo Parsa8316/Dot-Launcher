@@ -76,7 +76,11 @@ class MainActivity : ComponentActivity() {
                 enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
             }
 
-            DotHomeTheme(themeMode = uiState.preferences.themeMode) {
+            DotHomeTheme(
+                themeMode = uiState.preferences.themeMode,
+                accentPalette = uiState.preferences.accentPalette,
+                useDynamicColor = uiState.preferences.useDynamicColor
+            ) {
                 LauncherRoot(
                     viewModel = viewModel,
                     onRequestDefaultLauncher = {

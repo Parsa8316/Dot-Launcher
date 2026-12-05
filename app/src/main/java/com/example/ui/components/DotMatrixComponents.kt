@@ -384,7 +384,7 @@ fun AppActionSheet(
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = app.label.uppercase(),
+                        text = app.label,
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
@@ -407,7 +407,7 @@ fun AppActionSheet(
                 DotSectionHeader(title = stringResource(R.string.action_shortcuts_header))
                 shortcuts.forEach { shortcut ->
                     ActionSheetRow(
-                        label = shortcut.shortLabel.uppercase(),
+                        label = shortcut.shortLabel,
                         icon = Icons.Filled.Bolt,
                         accent = true,
                         testTag = "shortcut_${shortcut.id}",
@@ -551,10 +551,13 @@ fun DotToggleRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     testTag: String = "toggle_row"
 ) {
+    val contentAlpha = if (enabled) 1f else 0.56f
     Surface(
-        onClick = { onCheckedChange(!checked) },
+        onClick = { if (enabled) onCheckedChange(!checked) },
+        enabled = enabled,
         modifier = modifier
             .fillMaxWidth()
             .testTag(testTag),
@@ -576,26 +579,30 @@ fun DotToggleRow(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = contentAlpha)
                 )
                 if (!subtitle.isNullOrBlank()) {
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = contentAlpha)
                     )
                 }
             }
             Switch(
                 checked = checked,
                 onCheckedChange = onCheckedChange,
+                enabled = enabled,
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = MaterialTheme.colorScheme.onSecondary,
                     checkedTrackColor = MaterialTheme.colorScheme.secondary,
                     checkedBorderColor = MaterialTheme.colorScheme.secondary,
                     uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    uncheckedBorderColor = MaterialTheme.colorScheme.outline
+                    uncheckedBorderColor = MaterialTheme.colorScheme.outline,
+                    disabledUncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                    disabledUncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainer,
+                    disabledUncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant
                 )
             )
         }
@@ -610,7 +617,8 @@ fun <T> DotSegmentedSelector(
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
-    testTagPrefix: String = "segment"
+    testTagPrefix: String = "segment",
+    leadingIndicator: (@Composable (T, Boolean) -> Unit)? = null
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -647,7 +655,7 @@ fun <T> DotSegmentedSelector(
                         modifier = Modifier
                             .weight(1f)
                             .minimumInteractiveComponentSize()
-                            .testTag("${testTagPrefix}_${label.lowercase()}"),
+                            .testTag("${testTagPrefix}_${value.toString().lowercase()}"),
                         shape = RoundedCornerShape(10.dp),
                         color = if (isSelected) {
                             MaterialTheme.colorScheme.primary
@@ -670,7 +678,10 @@ fun <T> DotSegmentedSelector(
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (isSelected) {
+                            if (leadingIndicator != null) {
+                                leadingIndicator(value, isSelected)
+                                Spacer(modifier = Modifier.width(6.dp))
+                            } else if (isSelected) {
                                 Box(
                                     modifier = Modifier
                                         .size(6.dp)
@@ -687,7 +698,8 @@ fun <T> DotSegmentedSelector(
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 },
-                                maxLines = 1,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }

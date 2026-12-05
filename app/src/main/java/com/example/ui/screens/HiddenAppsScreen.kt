@@ -237,9 +237,9 @@ private fun HiddenAppManageRow(
             ) {
                 Text(
                     text = stringResource(
-                        if (isHidden) R.string.action_unhide_app else R.string.action_hide_app
-                    ).take(10),
-                    style = MaterialTheme.typography.labelSmall,
+                        if (isHidden) R.string.hidden_apps_unhide_button else R.string.hidden_apps_hide_button
+                    ),
+                    style = MaterialTheme.typography.labelMedium,
                     color = if (isHidden) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface
                 )
             }

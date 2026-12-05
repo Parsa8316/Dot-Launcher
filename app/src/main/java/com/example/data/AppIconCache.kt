@@ -2,8 +2,6 @@ package com.example.data
 
 import androidx.compose.ui.graphics.ImageBitmap
 import com.example.model.LauncherTelemetry
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
 
 data class CachedIconEntry(
     val bitmap: ImageBitmap,
@@ -11,12 +9,12 @@ data class CachedIconEntry(
 )
 
 /**
- * Memory-budgeted, thread-safe LRU cache for decoded application icons.
+ * Thread-safe, memory-budgeted LRU cache for decoded application icons with atomic
+ * per-package revision validation.
  *
- * Tracks exact allocated bitmap bytes against [maxBudgetBytes] (default 8 MB) and
- * evicts least-recently-used entries whenever a new entry would exceed the budget.
- * Also tracks per-package revision numbers so Compose UI slots drop stale bitmap
- * state and reload icons whenever a package is updated, reinstalled, or removed.
+ * A single internal lock protects BOTH the access-ordered LRU bitmap map and the
+ * per-package revision map, eliminating check-then-act races between background icon
+ * decoding and package update/removal invalidation events.
  */
 class AppIconCache(
     maxBytes: Long = LauncherTelemetry.DEFAULT_ICON_CACHE_BUDGET_BYTES
@@ -25,48 +23,81 @@ class AppIconCache(
 
     private val lock = Any()
     private val map = LinkedHashMap<String, CachedIconEntry>(64, 0.75f, true)
+    private val packageRevisions = HashMap<String, Int>()
     private var currentBytes: Long = 0L
-
-    private val packageRevisions = ConcurrentHashMap<String, AtomicInteger>()
 
     fun get(componentKey: String): ImageBitmap? = synchronized(lock) {
         map[componentKey]?.bitmap
     }
 
-    fun put(componentKey: String, entry: CachedIconEntry) {
+    /**
+     * Returns the cached bitmap only if [packageName]'s current revision still equals
+     * [expectedRevision], preventing stale cached entries from being returned.
+     */
+    fun getIfRevisionMatches(
+        packageName: String,
+        expectedRevision: Int,
+        componentKey: String
+    ): ImageBitmap? = synchronized(lock) {
+        val currentRevision = packageRevisions[packageName] ?: 0
+        if (currentRevision != expectedRevision) return@synchronized null
+        map[componentKey]?.bitmap
+    }
+
+    fun getRevision(packageName: String): Int = synchronized(lock) {
+        packageRevisions[packageName] ?: 0
+    }
+
+    /**
+     * Atomically validates [expectedRevision] against [packageName]'s current revision
+     * and inserts [entry] into the LRU cache under [componentKey].
+     *
+     * Rejects stale decodes when the package was invalidated while decoding was in flight,
+     * and enforces [maxBudgetBytes] via LRU eviction.
+     */
+    fun putIfRevisionMatches(
+        packageName: String,
+        expectedRevision: Int,
+        componentKey: String,
+        entry: CachedIconEntry
+    ): Boolean {
         val entryBytes = entry.sizeBytes.coerceAtLeast(1).toLong()
-        if (entryBytes > maxBudgetBytes) return
+        if (entryBytes > maxBudgetBytes) return false
 
         synchronized(lock) {
+            val currentRevision = packageRevisions[packageName] ?: 0
+            if (currentRevision != expectedRevision) {
+                return false
+            }
+
             val previous = map.put(componentKey, entry)
             if (previous != null) {
                 currentBytes -= previous.sizeBytes.coerceAtLeast(1).toLong()
             }
             currentBytes += entryBytes
             trimLocked(maxBudgetBytes)
+            return true
         }
     }
 
-    fun getRevision(packageName: String): Int = packageRevisions[packageName]?.get() ?: 0
-
     /**
-     * Evicts all cached icons belonging to [packageName] and increments its revision so
-     * visible Compose items drop stale in-memory ImageBitmap references and reload cleanly.
+     * Atomically evicts all cached icons belonging strictly to [packageName], updates
+     * byte accounting, and increments [packageName]'s revision under the same lock.
      */
-    fun invalidatePackage(packageName: String): Int {
-        val prefix = "$packageName/"
-        synchronized(lock) {
-            val iterator = map.entries.iterator()
-            while (iterator.hasNext()) {
-                val entry = iterator.next()
-                if (entry.key.startsWith(prefix)) {
-                    currentBytes -= entry.value.sizeBytes.coerceAtLeast(1).toLong()
-                    iterator.remove()
-                }
+    fun invalidatePackage(packageName: String): Int = synchronized(lock) {
+        val iterator = map.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (belongsToPackage(entry.key, packageName)) {
+                currentBytes -= entry.value.sizeBytes.coerceAtLeast(1).toLong()
+                iterator.remove()
             }
-            if (currentBytes < 0L) currentBytes = 0L
         }
-        return packageRevisions.computeIfAbsent(packageName) { AtomicInteger(0) }.incrementAndGet()
+        if (currentBytes < 0L) currentBytes = 0L
+
+        val nextRevision = (packageRevisions[packageName] ?: 0) + 1
+        packageRevisions[packageName] = nextRevision
+        nextRevision
     }
 
     fun trimToFraction(fraction: Float) {
@@ -99,6 +130,12 @@ class AppIconCache(
             iterator.remove()
         }
         if (currentBytes < 0L) currentBytes = 0L
+    }
+
+    private fun belongsToPackage(componentKey: String, packageName: String): Boolean {
+        val slashIndex = componentKey.indexOf('/')
+        if (slashIndex != packageName.length) return false
+        return componentKey.regionMatches(0, packageName, 0, slashIndex)
     }
 
     companion object {

@@ -31,6 +31,18 @@ val NothingRedContainerDark = Color(0xFF330608)
 val NothingRedContainerLight = Color(0xFFFCE4E5)
 val NothingRedMuted = Color(0xFF8C1015)
 
+// Electric Blue Accent
+val ElectricBlueDark = Color(0xFF3B82F6)
+val ElectricBlueLight = Color(0xFF1D4ED8)
+val ElectricBlueContainerDark = Color(0xFF0B2244)
+val ElectricBlueContainerLight = Color(0xFFDBEAFE)
+
+// Soft Amber Accent
+val SoftAmberDark = Color(0xFFF59E0B)
+val SoftAmberLight = Color(0xFFB45309)
+val SoftAmberContainerDark = Color(0xFF362205)
+val SoftAmberContainerLight = Color(0xFFFEF3C7)
+
 // Stable, high-contrast deterministic fallback palette for missing app icons
 val FallbackIconPalette: List<Color> = listOf(
     Color(0xFF2E5EAA), // Cobalt Slate

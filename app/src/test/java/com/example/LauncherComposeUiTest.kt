@@ -193,6 +193,8 @@ class LauncherComposeUiTest {
                     onRequestDefaultLauncher = {},
                     onOpenHomeSettings = {},
                     onSetThemeMode = {},
+                    onSetAccentPalette = {},
+                    onSetUseDynamicColor = {},
                     onSetShowWallpaper = {},
                     onOpenWallpaperPicker = {},
                     onSetMonochromeIcons = { toggledMono = it },

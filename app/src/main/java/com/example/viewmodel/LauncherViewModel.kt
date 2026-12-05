@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.AndroidAppRepository
 import com.example.data.AppRepository
 import com.example.data.LauncherPreferencesRepository
+import com.example.model.AccentPalette
 import com.example.model.AnimationLevel
 import com.example.model.AppInfo
 import com.example.model.AppShortcutItem
@@ -576,6 +577,14 @@ class LauncherViewModel(
     // Settings Mutations
     fun setThemeMode(mode: ThemeMode) = viewModelScope.launch {
         preferencesRepository.setThemeMode(mode)
+    }
+
+    fun setAccentPalette(palette: AccentPalette) = viewModelScope.launch {
+        preferencesRepository.setAccentPalette(palette)
+    }
+
+    fun setUseDynamicColor(enabled: Boolean) = viewModelScope.launch {
+        preferencesRepository.setUseDynamicColor(enabled)
     }
 
     fun setHomeColumns(columns: Int) = viewModelScope.launch {
