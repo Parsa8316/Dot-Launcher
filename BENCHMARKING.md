@@ -14,18 +14,18 @@ This document separates **implemented optimizations**, **automated CI/JVM checks
 - **Deduplicated asynchronous icon loading (`AndroidAppRepository`):** Uses `ConcurrentHashMap<InFlightIconKey, Deferred<ImageBitmap?>>` keyed structurally by `(packageName, componentKey, packageRevision, cacheGeneration)` with `CoroutineStart.LAZY`, post-decode cancellation checks (`ensureActive()`), and two-argument `remove(key, deferred)` cleanup on `Dispatchers.IO`. Both `invalidatePackageIcon()` and `clearIconCache()` atomically advance cache state before cancelling only obsolete in-flight decodes (`packageRevision < newRevision` or `cacheGeneration < newGeneration`).
 - **Isolated telemetry state:** Icon cache metrics (`LauncherViewModel.telemetry`) are separated from `LauncherUiState` and refreshed only on demand in Settings, so icon decodes never trigger Home or App Drawer recompositions.
 - **Pure AMOLED `#000000` default dark surface & restrained animations:** Short transitions (165 ms base) honoring both the in-app `AnimationLevel` setting and Android's `ANIMATOR_DURATION_SCALE`, with zero infinite animations or real-time blur shaders.
-- **Memory trim callbacks:** `MainActivity.onTrimMemory` trims or clears `AppIconCache` under system memory pressure.
+- **Memory trim callbacks:** `MainActivity.onTrimMemory` delegates to `LauncherViewModel.onTrimMemory(fraction)` and `AndroidAppRepository.trimIconCache(fraction)`. A zero-fraction (or negative) trim (`TRIM_MEMORY_COMPLETE` → `0f`) routes to `clearIconCache()`, atomically emptying entries, advancing the global `cacheGeneration`, and cancelling obsolete in-flight decodes so non-cooperative decoders cannot repopulate stale bitmaps after the trim. Positive-fraction trims (`0.5f` on `TRIM_MEMORY_BACKGROUND`, `TRIM_MEMORY_RUNNING_LOW`, or `TRIM_MEMORY_RUNNING_CRITICAL`) remain ordinary LRU capacity trims that do not advance `cacheGeneration` or cancel active decodes.
 
 ---
 
 ## 2. Automated CI / JVM Verification (Not Device Benchmarks)
 
-The following checks run in GitHub Actions / local JVM without a physical device:
+The following checks run in GitHub Actions / local JVM without a physical device (`:app:testDebugUnitTest`, `:app:lint`, `:app:assembleDebug`, and `:app:assembleRelease`):
 
 - Unit & cache concurrency tests (`LauncherUnitTests`, `AppIconCacheConcurrencyTest`): DataStore preferences/migrations, Unicode sorting/search, byte-budget LRU eviction, atomic `(packageRevision, cacheGeneration)` token validation, deterministic cache-clear generation rejection, and 8-thread cache stress invariants.
-- Robolectric integration & Compose UI tests (`AndroidAppRepositoryConcurrencyTest`, `LauncherComposeUiTest`, `ThemeAndLocalizationTest`): Deterministic `CoroutineStart.UNDISPATCHED` decode deduplication, deterministic `clearIconCache()` vs in-flight decode race regression, package invalidation ordering, caller-cancellation propagation, non-fallback custom decoder seam verification, Dynamic Color API 35 vs API 30 fallback, English LTR, Persian (`values-fa`) RTL, and large font scaling.
+- Robolectric integration & Compose UI tests (`AndroidAppRepositoryConcurrencyTest`, `LauncherComposeUiTest`, `ThemeAndLocalizationTest`): Deterministic `CoroutineStart.UNDISPATCHED` decode deduplication, deterministic `clearIconCache()` and zero-fraction `trimIconCache(0f)` vs in-flight decode race regressions, positive-fraction `trimIconCache(0.5f)` capacity-trim verification, package invalidation ordering, caller-cancellation propagation, non-fallback custom decoder seam verification, Dynamic Color API 35 vs API 30 fallback, English LTR, Persian (`values-fa`) RTL, and large font scaling.
 
-Automated JVM tests and debug/unsigned-release builds validate software correctness and concurrency safety; they do **not** measure physical GPU frame times, real memory PSS, or battery drain.
+Automated JVM tests, Android Lint, and debug/unsigned-release builds validate software correctness and concurrency safety; they do **not** measure physical GPU frame times, real memory PSS, or battery drain.
 
 ---
 

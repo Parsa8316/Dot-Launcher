@@ -340,7 +340,12 @@ class AndroidAppRepository private constructor(
     override fun iconCacheBudgetBytes(): Long = iconCache.maxBudgetBytes
 
     override fun trimIconCache(fraction: Float) {
-        iconCache.trimToFraction(fraction)
+        val normalized = if (fraction.isNaN()) 0f else fraction.coerceIn(0f, 1f)
+        if (normalized <= 0f) {
+            clearIconCache()
+        } else {
+            iconCache.trimToFraction(normalized)
+        }
     }
 
     override fun clearIconCache() {

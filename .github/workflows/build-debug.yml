@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   build-and-test:
-    name: Test, Debug APK & Release APK
+    name: Test, Lint, Debug APK & Release APK
     runs-on: ubuntu-latest
 
     steps:
@@ -65,6 +65,16 @@ jobs:
             ./gradlew :app:testDebugUnitTest --stacktrace
           else
             gradle :app:testDebugUnitTest --stacktrace
+          fi
+
+      - name: Run Android Lint
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew :app:lint --stacktrace
+          else
+            gradle :app:lint --stacktrace
           fi
 
       - name: Build Debug APK

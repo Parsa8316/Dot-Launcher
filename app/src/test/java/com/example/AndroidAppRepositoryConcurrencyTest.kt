@@ -441,6 +441,160 @@ class AndroidAppRepositoryConcurrencyTest {
             assertEquals(4096L, cache.sizeBytes())
         }
 
+    @Test
+    fun `trimIconCache zero fraction while decoding advances generation, blocks stale insertion, and starts fresh decode`() =
+        runBlocking {
+            val oldDecodeStarted = CountDownLatch(1)
+            val allowOldDecodeFinish = CountDownLatch(1)
+            val oldDecodeExited = CountDownLatch(1)
+            val newDecodeStarted = CountDownLatch(1)
+            val allowNewDecodeFinish = CountDownLatch(1)
+            val decodeCount = AtomicInteger(0)
+
+            val oldBitmap = TestBitmap(12, 12)
+            val newBitmap = TestBitmap(24, 24)
+            assertNotSame(oldBitmap, newBitmap)
+
+            val cache = AppIconCache(maxBytes = 512L * 1024L)
+            val repo = createRepo(cache) {
+                val invocation = decodeCount.incrementAndGet()
+                if (invocation == 1) {
+                    oldDecodeStarted.countDown()
+                    assertTrue(allowOldDecodeFinish.await(5, TimeUnit.SECONDS))
+                    try {
+                        CachedIconEntry(oldBitmap, 4096)
+                    } finally {
+                        oldDecodeExited.countDown()
+                    }
+                } else {
+                    newDecodeStarted.countDown()
+                    assertTrue(allowNewDecodeFinish.await(5, TimeUnit.SECONDS))
+                    CachedIconEntry(newBitmap, 8192)
+                }
+            }
+
+            val app = sampleApp(revision = 0)
+
+            // 1. Start decode with generation 0 and block inside decoder #1
+            val oldCaller = async(Dispatchers.Default) { repo.loadAppIcon(app) }
+            assertTrue(oldDecodeStarted.await(5, TimeUnit.SECONDS))
+            assertEquals(0L, cache.getGeneration())
+            assertEquals(1, repo.inFlightLoadCount())
+
+            // 2. Invoke zero-fraction memory trim (TRIM_MEMORY_COMPLETE path)
+            repo.trimIconCache(0f)
+
+            // 3. Verify generation advances to 1, cache is empty, and obsolete in-flight entries are removed
+            assertEquals(1L, cache.getGeneration())
+            assertEquals(0, cache.entryCount())
+            assertEquals(0L, cache.sizeBytes())
+            assertEquals(0, repo.inFlightLoadCount())
+
+            // 4. Start a new request for the same app while old decoder #1 remains blocked
+            val newCaller = async(Dispatchers.Default) { repo.loadAppIcon(app) }
+            assertTrue(newDecodeStarted.await(5, TimeUnit.SECONDS))
+            assertEquals(
+                "New request after trimIconCache(0f) must start a new decode instead of joining obsolete decode",
+                2,
+                decodeCount.get()
+            )
+            assertEquals(1, repo.inFlightLoadCount())
+
+            // 5. Complete the new decode and verify newBitmap is cached
+            allowNewDecodeFinish.countDown()
+            val newResult = newCaller.await()
+            assertSame(newBitmap, newResult)
+            assertSame(
+                newBitmap,
+                cache.getIfTokenMatches(app.packageName, IconCacheToken(0, 1L), app.componentKey)
+            )
+            assertEquals(8192L, cache.sizeBytes())
+            assertEquals(1, cache.entryCount())
+            assertEquals(0, repo.inFlightLoadCount())
+
+            // 6. Release old decoder #1 and verify stale bitmap is rejected without disturbing new cache state
+            allowOldDecodeFinish.countDown()
+            assertTrue(oldDecodeExited.await(5, TimeUnit.SECONDS))
+            val oldResult = oldCaller.await()
+
+            assertNull("Obsolete pre-trim caller must receive null", oldResult)
+            assertSame(
+                "Fresh post-trim bitmap must remain cached after old decoder finishes",
+                newBitmap,
+                cache.get(app.componentKey)
+            )
+            assertSame(
+                newBitmap,
+                cache.getIfTokenMatches(app.packageName, IconCacheToken(0, 1L), app.componentKey)
+            )
+            assertEquals(8192L, cache.sizeBytes())
+            assertEquals(1, cache.entryCount())
+            assertEquals(0, repo.inFlightLoadCount())
+        }
+
+    @Test
+    fun `trimIconCache positive fraction trims LRU entries without advancing generation or cancelling in-flight decode`() =
+        runBlocking {
+            val decodeCStarted = CountDownLatch(1)
+            val allowCFinish = CountDownLatch(1)
+
+            val bitmapA = TestBitmap(16, 16)
+            val bitmapB = TestBitmap(16, 16)
+            val bitmapC = TestBitmap(16, 16)
+
+            val appA = sampleApp(pkg = "com.example.a", revision = 0)
+            val appB = sampleApp(pkg = "com.example.b", revision = 0)
+            val appC = sampleApp(pkg = "com.example.c", revision = 0)
+
+            // 128 KB budget -> 0.5f trim target is 64 KB
+            val cache = AppIconCache(maxBytes = 128L * 1024L)
+            val repo = createRepo(cache) { app ->
+                when (app.packageName) {
+                    appA.packageName -> CachedIconEntry(bitmapA, 40_000)
+                    appB.packageName -> CachedIconEntry(bitmapB, 40_000)
+                    appC.packageName -> {
+                        decodeCStarted.countDown()
+                        assertTrue(allowCFinish.await(5, TimeUnit.SECONDS))
+                        CachedIconEntry(bitmapC, 24_000)
+                    }
+                    else -> null
+                }
+            }
+
+            assertSame(bitmapA, repo.loadAppIcon(appA))
+            assertSame(bitmapB, repo.loadAppIcon(appB))
+            assertEquals(0L, cache.getGeneration())
+            assertEquals(2, cache.entryCount())
+            assertEquals(80_000L, cache.sizeBytes())
+
+            // Start an in-flight decode for appC while generation is 0
+            val callerC = async(Dispatchers.Default) { repo.loadAppIcon(appC) }
+            assertTrue(decodeCStarted.await(5, TimeUnit.SECONDS))
+            assertEquals(1, repo.inFlightLoadCount())
+
+            // Partial trim (0.5f -> 64 KB target) should evict oldest entry appA without advancing generation
+            repo.trimIconCache(0.5f)
+
+            assertEquals("Positive-fraction trim must NOT advance cacheGeneration", 0L, cache.getGeneration())
+            assertNull("Least-recently-used entry appA should be evicted to meet 64 KB target", cache.get(appA.componentKey))
+            assertSame("More recent entry appB should remain cached", bitmapB, cache.get(appB.componentKey))
+            assertEquals(40_000L, cache.sizeBytes())
+            assertEquals(1, cache.entryCount())
+            assertEquals("Positive-fraction trim must NOT cancel active in-flight decode", 1, repo.inFlightLoadCount())
+
+            // Release appC decode and confirm it completes and caches cleanly at generation 0
+            allowCFinish.countDown()
+            assertSame(bitmapC, callerC.await())
+            assertEquals(0L, cache.getGeneration())
+            assertSame(
+                bitmapC,
+                cache.getIfTokenMatches(appC.packageName, IconCacheToken(0, 0L), appC.componentKey)
+            )
+            assertEquals(64_000L, cache.sizeBytes())
+            assertEquals(2, cache.entryCount())
+            assertEquals(0, repo.inFlightLoadCount())
+        }
+
     private class TestBitmap(
         override val width: Int,
         override val height: Int
