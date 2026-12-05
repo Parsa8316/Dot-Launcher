@@ -227,12 +227,13 @@ fun DotHomeTheme(
     }
     val context = LocalContext.current
     val uiMode = LocalConfiguration.current.uiMode
+    val effectiveDynamicSignature = if (useDynamicColor) dynamicColorSignature else 0
     val colorScheme = remember(
         useDarkTheme,
         accentPalette,
         useDynamicColor,
         uiMode,
-        dynamicColorSignature
+        effectiveDynamicSignature
     ) {
         resolveLauncherColorScheme(
             useDarkTheme = useDarkTheme,

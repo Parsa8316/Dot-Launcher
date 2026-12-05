@@ -88,10 +88,17 @@ class AndroidAppRepository private constructor(
         appContext.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps
     private val myUserHandle: UserHandle = Process.myUserHandle()
 
+    private data class InFlightIconKey(
+        val packageName: String,
+        val componentKey: String,
+        val packageRevision: Int,
+        val cacheGeneration: Long
+    )
+
     // Dedicated IO supervisor scope for deduplicated icon decodes so one scrolled-away item
     // cancelling its await() does not abort a concurrent decode shared with another visible slot.
     private val iconLoaderScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val inFlightIconLoads = ConcurrentHashMap<String, Deferred<ImageBitmap?>>()
+    private val inFlightIconLoads = ConcurrentHashMap<InFlightIconKey, Deferred<ImageBitmap?>>()
 
     // Tracks lastUpdateTime per package so resuming from background catches updates that
     // occurred while LauncherApps.Callback was unregistered.
@@ -230,37 +237,48 @@ class AndroidAppRepository private constructor(
     override fun getCachedIcon(componentKey: String): ImageBitmap? = iconCache.get(componentKey)
 
     override suspend fun loadAppIcon(app: AppInfo): ImageBitmap? {
-        val expectedRevision = app.iconRevision
-        iconCache.getIfRevisionMatches(app.packageName, expectedRevision, app.componentKey)
-            ?.let { return it }
-
-        if (iconCache.getRevision(app.packageName) != expectedRevision) {
+        val token = iconCache.getToken(app.packageName)
+        if (token.packageRevision != app.iconRevision) {
             return null
         }
 
-        val loadKey = "${app.componentKey}#$expectedRevision"
+        iconCache.getIfTokenMatches(app.packageName, token, app.componentKey)
+            ?.let { return it }
+
+        val loadKey = InFlightIconKey(
+            packageName = app.packageName,
+            componentKey = app.componentKey,
+            packageRevision = token.packageRevision,
+            cacheGeneration = token.cacheGeneration
+        )
         val selfRef = AtomicReference<Deferred<ImageBitmap?>?>(null)
         var created = false
         val deferred = inFlightIconLoads.computeIfAbsent(loadKey) {
             created = true
             iconLoaderScope.async(start = CoroutineStart.LAZY) {
                 try {
-                    iconCache.getIfRevisionMatches(
+                    iconCache.getIfTokenMatches(
                         app.packageName,
-                        expectedRevision,
+                        token,
                         app.componentKey
                     )?.let { return@async it }
 
-                    if (iconCache.getRevision(app.packageName) != expectedRevision) {
+                    if (iconCache.getToken(app.packageName) != token) {
                         return@async null
                     }
 
-                    val decoded = customIconDecoder?.invoke(app) ?: decodeIconEntry(app)
-                        ?: return@async null
+                    val decoded = if (customIconDecoder != null) {
+                        customIconDecoder.invoke(app)
+                    } else {
+                        decodeIconEntry(app)
+                    } ?: return@async null
 
-                    val inserted = iconCache.putIfRevisionMatches(
+                    // Ensure we abort immediately if this decode was cancelled while blocked in IO
+                    currentCoroutineContext().ensureActive()
+
+                    val inserted = iconCache.putIfTokenMatches(
                         packageName = app.packageName,
-                        expectedRevision = expectedRevision,
+                        expectedToken = token,
                         componentKey = app.componentKey,
                         entry = decoded
                     )
@@ -287,7 +305,7 @@ class AndroidAppRepository private constructor(
 
         return try {
             val bitmap = deferred.await()
-            if (bitmap != null && iconCache.getRevision(app.packageName) == expectedRevision) {
+            if (bitmap != null && iconCache.getToken(app.packageName) == token) {
                 bitmap
             } else {
                 null
@@ -326,8 +344,9 @@ class AndroidAppRepository private constructor(
     }
 
     override fun clearIconCache() {
-        iconCache.clear()
-        cancelAllInFlightLoads()
+        // Atomically clear entries and advance global generation BEFORE cancelling older in-flight loads
+        val newGeneration = iconCache.clear()
+        cancelInFlightOlderThanGeneration(newGeneration)
     }
 
     override fun invalidatePackageIcon(packageName: String) {
@@ -336,17 +355,19 @@ class AndroidAppRepository private constructor(
         cancelObsoleteInFlightForPackage(packageName, newRevision)
     }
 
-    private fun cancelObsoleteInFlightForPackage(packageName: String, minValidRevision: Int) {
-        val prefix = "$packageName/"
+    private fun cancelInFlightOlderThanGeneration(minValidGeneration: Long) {
         for ((key, deferred) in inFlightIconLoads) {
-            if (!key.startsWith(prefix)) continue
-            val hashIdx = key.lastIndexOf('#')
-            val keyRevision = if (hashIdx != -1) {
-                key.substring(hashIdx + 1).toIntOrNull()
-            } else {
-                null
+            if (key.cacheGeneration < minValidGeneration) {
+                if (inFlightIconLoads.remove(key, deferred)) {
+                    deferred.cancel()
+                }
             }
-            if (keyRevision == null || keyRevision < minValidRevision) {
+        }
+    }
+
+    private fun cancelObsoleteInFlightForPackage(packageName: String, minValidRevision: Int) {
+        for ((key, deferred) in inFlightIconLoads) {
+            if (key.packageName == packageName && key.packageRevision < minValidRevision) {
                 if (inFlightIconLoads.remove(key, deferred)) {
                     deferred.cancel()
                 }

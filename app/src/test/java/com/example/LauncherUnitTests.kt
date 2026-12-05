@@ -14,6 +14,7 @@ import com.example.data.AndroidAppRepository
 import com.example.data.AppIconCache
 import com.example.data.AppRepository
 import com.example.data.CachedIconEntry
+import com.example.data.IconCacheToken
 import com.example.data.LauncherPreferencesRepository
 import com.example.model.AccentPalette
 import com.example.model.AppInfo
@@ -116,12 +117,13 @@ class LauncherUnitTests {
             if (prev != null) return prev.await()
 
             return try {
+                val token = fakeCache.getToken(app.packageName)
                 iconDecodeCalls.incrementAndGet()
                 iconDelayGate?.await()
                 val bitmap = TestImageBitmap(16, 16)
-                val inserted = fakeCache.putIfRevisionMatches(
+                val inserted = fakeCache.putIfTokenMatches(
                     packageName = app.packageName,
-                    expectedRevision = app.iconRevision,
+                    expectedToken = IconCacheToken(app.iconRevision, token.cacheGeneration),
                     componentKey = app.componentKey,
                     entry = CachedIconEntry(bitmap, 16 * 16 * 4)
                 )
@@ -137,7 +139,9 @@ class LauncherUnitTests {
         override fun iconCacheBytes(): Long = fakeCache.sizeBytes()
         override fun iconCacheBudgetBytes(): Long = fakeCache.maxBudgetBytes
         override fun trimIconCache(fraction: Float) = fakeCache.trimToFraction(fraction)
-        override fun clearIconCache() = fakeCache.clear()
+        override fun clearIconCache() {
+            fakeCache.clear()
+        }
         override fun invalidatePackageIcon(packageName: String) {
             fakeCache.invalidatePackage(packageName)
         }
@@ -313,8 +317,9 @@ class LauncherUnitTests {
 
         for (i in 1..6) {
             val bmp = TestImageBitmap(8, 8)
+            val pkg = "pkg.$i"
             assertTrue(
-                cache.putIfRevisionMatches("pkg.$i", 0, "pkg.$i/.Main", CachedIconEntry(bmp, entrySizeBytes))
+                cache.putIfTokenMatches(pkg, cache.getToken(pkg), "$pkg/.Main", CachedIconEntry(bmp, entrySizeBytes))
             )
         }
 
@@ -332,8 +337,12 @@ class LauncherUnitTests {
         val cache = AppIconCache(maxBytes = 512L * 1024L)
         val bmpA = TestImageBitmap(8, 8)
         val bmpB = TestImageBitmap(8, 8)
-        assertTrue(cache.putIfRevisionMatches("com.foo", 0, "com.foo/.Main", CachedIconEntry(bmpA, 4096)))
-        assertTrue(cache.putIfRevisionMatches("com.bar", 0, "com.bar/.Main", CachedIconEntry(bmpB, 4096)))
+        assertTrue(
+            cache.putIfTokenMatches("com.foo", cache.getToken("com.foo"), "com.foo/.Main", CachedIconEntry(bmpA, 4096))
+        )
+        assertTrue(
+            cache.putIfTokenMatches("com.bar", cache.getToken("com.bar"), "com.bar/.Main", CachedIconEntry(bmpB, 4096))
+        )
 
         assertEquals(0, cache.getRevision("com.foo"))
         assertEquals(0, cache.getRevision("com.bar"))
