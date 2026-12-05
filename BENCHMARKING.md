@@ -1,122 +1,119 @@
-# Dot Launcher 1.1 — Performance & Battery Benchmarking Guide
+# Dot Launcher 1.2 — Performance & Battery Benchmarking Guide
 
-Dot Launcher 1.1 is engineered with zero background services, zero wake locks, zero network permissions, lifecycle-bound clock/battery/`LauncherApps` listeners, separated telemetry state, and an 8 MB byte-budgeted icon LRU cache.
+This document separates **implemented optimizations**, **automated CI/JVM checks**, **reproducible physical-device benchmark procedures**, and **actual measured results**.
 
-Because actual battery and rendering impact depend on device hardware, display brightness, refresh rate, wallpaper choice, and usage habits, **do not claim lower battery consumption without running real comparative measurements**. Use the reproducible procedures below on a physical Android 15 device.
-
-## Prerequisites
-- Physical Android 15 device with USB Debugging (or Wireless ADB) enabled.
-- Signed Release build of Dot Launcher (`com.dotlauncher.app`, `versionName = 1.1.0`) installed and set as the default Home app.
-- For battery tests, lock manual display brightness (e.g., 50%), keep the same refresh rate, and disable charging (`adb shell dumpsys battery unplug` or use Wireless ADB unplugged).
+> **Honesty & Measurement Policy:** Do **not** claim lower battery consumption than Nothing Launcher or stock Android launchers without running real side-by-side measurements on the same physical device under matched display brightness, refresh rate, wallpaper, and usage conditions.
 
 ---
 
-## 1. Verify Zero Background Services & Wake Locks
-```bash
-adb shell dumpsys activity services com.dotlauncher.app
-adb shell dumpsys power | grep -i dotlauncher
-```
-Expected: zero active services and zero held wake locks while idle on Home or in the background.
+## 1. Implemented Optimizations (v1.2.0)
+
+- **Zero background services, zero wake locks, zero network permissions:** `INTERNET` and `ACCESS_NETWORK_STATE` are explicitly stripped in `AndroidManifest.xml`; no `Service`, `WorkManager`, or polling loops exist.
+- **Lifecycle-bound passive receivers:** `ACTION_TIME_TICK`, `ACTION_TIME_CHANGED`, `ACTION_TIMEZONE_CHANGED`, `ACTION_BATTERY_CHANGED`, and `LauncherApps.Callback` register in `onStart()` and unregister in `onStop()`, eliminating background wakeups while the launcher is not visible.
+- **Single-lock byte-budgeted icon LRU cache (`AppIconCache`):** Backed by a pure-Kotlin access-ordered `LinkedHashMap<String, CachedIconEntry>` (default 8 MB budget) and a per-package revision map protected by a single lock. `putIfRevisionMatches`, `getIfRevisionMatches`, and `invalidatePackage` are atomic, preventing stale bitmaps after app updates/reinstalls.
+- **Deduplicated asynchronous icon loading (`AndroidAppRepository`):** Uses `ConcurrentHashMap<String, Deferred<ImageBitmap?>>` with `CoroutineStart.LAZY` and two-argument `remove(key, deferred)` cleanup on `Dispatchers.IO`. `invalidatePackageIcon()` atomically invalidates the cache before cancelling only obsolete in-flight decodes.
+- **Isolated telemetry state:** Icon cache metrics (`LauncherViewModel.telemetry`) are separated from `LauncherUiState` and refreshed only on demand in Settings, so icon decodes never trigger Home or App Drawer recompositions.
+- **Pure AMOLED `#000000` default dark surface & restrained animations:** Short transitions (165 ms base) honoring both the in-app `AnimationLevel` setting and Android's `ANIMATOR_DURATION_SCALE`, with zero infinite animations or real-time blur shaders.
+- **Memory trim callbacks:** `MainActivity.onTrimMemory` trims or clears `AppIconCache` under system memory pressure.
 
 ---
 
-## 2. Measure Application Memory Usage
-Capture memory before and after interacting with the launcher:
-```bash
-# Baseline immediately after opening Home
-adb shell dumpsys meminfo com.dotlauncher.app
+## 2. Automated CI / JVM Verification (Not Device Benchmarks)
 
-# Open App Drawer, scroll through all installed apps, return Home, wait 10s, then re-measure
-adb shell dumpsys meminfo com.dotlauncher.app
-```
-Record `TOTAL PSS`, `Native Heap`, `Dalvik Heap`, `Graphics`, and `GL mtrack`.
+The following checks run in GitHub Actions / local JVM without a physical device:
+
+- Unit tests (`LauncherUnitTests`, `AppIconCacheConcurrencyTest`): DataStore preferences/migrations, Unicode sorting/search, byte-budget LRU eviction, atomic revision validation, and 8-thread cache stress invariants.
+- Robolectric integration & Compose UI tests (`AndroidAppRepositoryConcurrencyTest`, `LauncherComposeUiTest`, `ThemeAndLocalizationTest`): Repository-level decode deduplication and invalidation race tests, Dynamic Color API 35 vs API 30 fallback, English LTR, Persian (`values-fa`) RTL, and large font scaling.
+
+Automated JVM tests validate correctness and concurrency safety; they do **not** measure physical GPU frame times, real memory PSS, or battery drain.
 
 ---
 
-## 3. Measure Icon Cache Memory Usage
-Dot Launcher enforces an 8 MB byte-aware `LruCache` budget for decoded app icons (`AppIconCache`).
-1. Open the App Drawer and slowly scroll from top to bottom so installed app icons populate the cache.
-2. Open **Settings → Architecture & Telemetry** to inspect the on-demand readout:
-   `APPS: <N> // ICONS: <M> (<used> / 8.0 MB)`
-3. Cross-check against system memory accounting:
-```bash
-adb shell dumpsys meminfo com.dotlauncher.app
-```
-Confirm icon cache bytes remain at or below `8.0 MB` and that switching between Home and Drawer does not grow `TOTAL PSS` unboundedly.
+## 3. Reproducible Physical-Device Benchmark Procedures
 
----
+### Prerequisites
+- Physical Android device (Android 12–15 recommended) with USB Debugging or Wireless ADB.
+- Signed Release APK (`com.dotlauncher.app`, `versionName = 1.2.0`, R8 enabled) installed and set as default Home app.
+- For comparative battery tests, lock manual display brightness (e.g., 50%), fixed refresh rate, identical wallpaper (or document AMOLED black vs wallpaper mode), and unplugged battery state.
 
-## 4. Measure Launcher Startup Time (Cold & Warm)
-Force-stop the process to test cold start, then repeat without force-stopping for warm start:
+### 3.1 App Startup (Cold & Warm)
 ```bash
-# Cold start
+# Cold start (repeat 5 times, record median TotalTime & WaitTime)
 adb shell am force-stop com.dotlauncher.app
 adb shell am start -W -n com.dotlauncher.app/com.example.MainActivity
 
-# Warm start (press another app, then return to launcher)
+# Warm start (switch to another app, then return to launcher; repeat 5 times)
 adb shell am start -W -n com.dotlauncher.app/com.example.MainActivity
 ```
-Record `TotalTime` and `WaitTime` across 5 runs and compute the median.
 
----
-
-## 5. Measure App Drawer Opening Time
-Reset frame statistics on Home, swipe up to open the App Drawer, then dump frame timing:
+### 3.2 App Drawer Opening Time
 ```bash
 adb shell dumpsys gfxinfo com.dotlauncher.app reset
-# Perform swipe-up gesture to open App Drawer
+# Swipe up from Home to open App Drawer
 adb shell dumpsys gfxinfo com.dotlauncher.app
 ```
-Inspect the first frames following the swipe (e.g., 90th/95th percentile frame times and `Total frames rendered`) or record a short Perfetto trace via Android Studio Profiler to measure exact time-to-first-drawer-frame.
+For exact time-to-first-drawer-frame, record a short Perfetto trace via Android Studio Profiler during 5 consecutive swipe-up transitions.
 
----
+### 3.3 Application Memory Usage
+```bash
+# Baseline on Home immediately after cold start
+adb shell dumpsys meminfo com.dotlauncher.app
 
-## 6. Measure Scrolling Performance & Janky Frames
-Reset stats, open the App Drawer, perform 10 continuous scroll flings + A–Z fast-scroller drags, then inspect frame percentiles and jank:
+# Open App Drawer, scroll through all installed apps, return Home, wait 10s
+adb shell dumpsys meminfo com.dotlauncher.app
+```
+Record `TOTAL PSS`, `Native Heap`, `Dalvik Heap`, and `Graphics`.
+
+### 3.4 Icon Cache Memory Usage
+1. Scroll completely through the App Drawer so visible icons populate `AppIconCache` (`LinkedHashMap` with 8 MB byte budget).
+2. Open **Settings → Architecture & Telemetry** and record `Apps: <N> // Icons: <M> (<used> / 8.0 MB)`.
+3. Verify cached bytes stay at or below `8.0 MB` and cross-check with `adb shell dumpsys meminfo com.dotlauncher.app`.
+
+### 3.5 Idle CPU Activity & Zero Background Services
+```bash
+# Verify zero active services and zero held wake locks
+adb shell dumpsys activity services com.dotlauncher.app
+adb shell dumpsys power | grep -i dotlauncher
+
+# Leave idle on Home for 5 minutes with no touches, then inspect CPU
+adb shell dumpsys cpuinfo | grep -i dotlauncher
+```
+Also test 10 minutes screen-off to confirm `onStop()` detaches clock, battery, and `LauncherApps` listeners.
+
+### 3.6 Janky Frames & Scrolling Smoothness
 ```bash
 adb shell dumpsys gfxinfo com.dotlauncher.app reset
-# Perform 10x App Drawer scrolls & A-Z fast-scroll interactions
+# Perform 10 continuous App Drawer flings + fast alphabet scroller drags
 adb shell dumpsys gfxinfo com.dotlauncher.app framestats
 ```
-Record:
-- `Total frames rendered`
-- `Janky frames` count and percentage
-- `50th / 90th / 95th / 99th percentile` frame durations (target `< 16.6ms` at 60 Hz or `< 8.3ms` at 120 Hz)
+Record `Total frames rendered`, `Janky frames` (count and %), and `50th / 90th / 95th / 99th percentile` frame times (target `< 16.6 ms` at 60 Hz or `< 8.3 ms` at 120 Hz).
 
----
+### 3.7 Battery Consumption vs. Stock Launcher
+Run two matched 12–24 hour sessions on the same device starting from 100% charge:
+- **Session A:** Stock / default launcher (`<stock.launcher.package>`)
+- **Session B:** Dot Launcher 1.2 (note AMOLED black vs system wallpaper mode)
 
-## 7. Measure Idle CPU Activity on Home
-Leave the device sitting idle on the Home screen for 5 minutes (no touches), then capture CPU usage:
-```bash
-adb shell dumpsys cpuinfo | grep -i dotlauncher
-# Or inspect overall CPU breakdown
-adb shell dumpsys cpuinfo
-```
-Also inspect while screen is off for 10 minutes to verify `onStop()` unregisters clock, battery, and `LauncherApps` callbacks cleanly with no background CPU wakeups.
-
----
-
-## 8. Measure Battery Consumption & Compare Against Default Launcher
-Run two equivalent 12–24 hour controlled sessions on the same device:
-- **Session A**: Stock / default launcher (e.g., Nothing Launcher / Pixel Launcher)
-- **Session B**: Dot Launcher 1.1 (record whether Pure AMOLED `#000000` or System Wallpaper mode was used)
-
-Before each session (at full charge, then unplug):
+Before unplugging each session:
 ```bash
 adb shell dumpsys batterystats --reset
 ```
-Use the phone under matched conditions (same manual brightness, refresh rate, Wi-Fi/cellular state, and similar Home/Drawer interaction frequency). At the end of the session, export per-app power stats:
+At the end of each session:
 ```bash
 adb shell dumpsys batterystats --charged com.dotlauncher.app
+adb shell dumpsys batterystats --charged <stock.launcher.package>
 ```
-And for the baseline stock launcher (replace `<default.launcher.package>` with the stock launcher package name):
-```bash
-adb shell dumpsys batterystats --charged <default.launcher.package>
-```
-Compare:
-- Estimated power use (mAh)
-- Foreground time vs CPU user/system time
-- Wakeup / alarm / job counts
-- Total screen-on time and battery drop percentage
+Compare estimated power use (mAh), foreground vs CPU time, wakeup/alarm/job counts, and screen-on time.
 
-> Note: Automated Macrobenchmark and Baseline Profile modules are intentionally deferred from Dot Launcher 1.1 to keep build configuration lean and can be added in a future release.
+---
+
+## 4. Actual Measured Results
+
+| Metric | Device / Android Version | Dot Launcher 1.2.0 | Stock Launcher Baseline | Status |
+|---|---|---|---|---|
+| Cold / Warm Startup (`TotalTime`) | — | Not yet measured | Not yet measured | Pending physical device |
+| App Drawer Open (90th/95th ms) | — | Not yet measured | Not yet measured | Pending physical device |
+| Memory (`TOTAL PSS` idle / after scroll) | — | Not yet measured | Not yet measured | Pending physical device |
+| Icon Cache Telemetry (`<used> / 8.0 MB`) | — | Not yet measured | N/A | Pending physical device |
+| Idle CPU (5 min Home / 10 min screen-off) | — | Not yet measured | Not yet measured | Pending physical device |
+| Janky Frames (% across 10 drawer flings) | — | Not yet measured | Not yet measured | Pending physical device |
+| 12–24h Battery (`batterystats` mAh) | — | Not yet measured | Not yet measured | Pending physical device |

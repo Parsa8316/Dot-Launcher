@@ -17,11 +17,13 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.ThemeMode
 import com.example.ui.LauncherRoot
 import com.example.ui.theme.DotHomeTheme
+import com.example.ui.theme.readDynamicColorSignature
 import com.example.viewmodel.LauncherViewModel
 
 class MainActivity : ComponentActivity() {
@@ -31,6 +33,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private var receiversRegistered = false
+    private val dynamicColorSignature = mutableIntStateOf(0)
 
     private val defaultLauncherRoleLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -79,7 +82,8 @@ class MainActivity : ComponentActivity() {
             DotHomeTheme(
                 themeMode = uiState.preferences.themeMode,
                 accentPalette = uiState.preferences.accentPalette,
-                useDynamicColor = uiState.preferences.useDynamicColor
+                useDynamicColor = uiState.preferences.useDynamicColor,
+                dynamicColorSignature = dynamicColorSignature.intValue
             ) {
                 LauncherRoot(
                     viewModel = viewModel,
@@ -102,6 +106,10 @@ class MainActivity : ComponentActivity() {
         viewModel.refreshClock()
         viewModel.refreshDefaultLauncherStatus()
         readStickyBatteryState()
+        val updatedSignature = readDynamicColorSignature(this)
+        if (dynamicColorSignature.intValue != updatedSignature) {
+            dynamicColorSignature.intValue = updatedSignature
+        }
     }
 
     override fun onStop() {

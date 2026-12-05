@@ -347,10 +347,17 @@ class LauncherUnitTests {
     }
 
     @Test
-    fun `fallback icon color is deterministic per package`() {
+    fun `fallback icon color is deterministic and safe for Int MIN_VALUE hashCode`() {
         val c1 = fallbackColorForPackage("org.example.notes")
         val c2 = fallbackColorForPackage("org.example.notes")
         assertEquals(c1, c2)
+
+        // "polygenelubricants" has Java/Kotlin String.hashCode() == Int.MIN_VALUE
+        val minHashKey = "polygenelubricants"
+        assertEquals(Int.MIN_VALUE, minHashKey.hashCode())
+        val edgeColor = fallbackColorForPackage(minHashKey)
+        assertEquals(edgeColor, fallbackColorForPackage(minHashKey))
+        assertTrue(com.example.ui.theme.FallbackIconPalette.contains(edgeColor))
     }
 
     @Test

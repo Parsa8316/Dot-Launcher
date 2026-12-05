@@ -1,7 +1,6 @@
 package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
-import kotlin.math.absoluteValue
 
 // Pure AMOLED Black & Nothing-Inspired Minimal Dot-Matrix Palette (Dark)
 val AmoledBlack = Color(0xFF000000)
@@ -56,6 +55,6 @@ val FallbackIconPalette: List<Color> = listOf(
 )
 
 fun fallbackColorForPackage(packageName: String): Color {
-    val index = packageName.hashCode().absoluteValue % FallbackIconPalette.size
+    val index = Math.floorMod(packageName.hashCode(), FallbackIconPalette.size)
     return FallbackIconPalette[index]
 }

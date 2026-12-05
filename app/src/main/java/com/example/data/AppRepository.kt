@@ -37,6 +37,7 @@ import java.text.Collator
 import java.text.Normalizer
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 
 interface AppRepository {
     suspend fun loadInstalledApps(): List<AppInfo>
@@ -238,6 +239,7 @@ class AndroidAppRepository private constructor(
         }
 
         val loadKey = "${app.componentKey}#$expectedRevision"
+        val selfRef = AtomicReference<Deferred<ImageBitmap?>?>(null)
         var created = false
         val deferred = inFlightIconLoads.computeIfAbsent(loadKey) {
             created = true
@@ -267,11 +269,16 @@ class AndroidAppRepository private constructor(
                     throw ce
                 } catch (_: Throwable) {
                     null
+                } finally {
+                    selfRef.get()?.let { self ->
+                        inFlightIconLoads.remove(loadKey, self)
+                    }
                 }
             }
         }
 
         if (created) {
+            selfRef.set(deferred)
             deferred.invokeOnCompletion {
                 inFlightIconLoads.remove(loadKey, deferred)
             }
@@ -319,20 +326,30 @@ class AndroidAppRepository private constructor(
     }
 
     override fun clearIconCache() {
-        cancelAllInFlightLoads()
         iconCache.clear()
+        cancelAllInFlightLoads()
     }
 
     override fun invalidatePackageIcon(packageName: String) {
-        cancelInFlightForPackage(packageName)
-        iconCache.invalidatePackage(packageName)
+        // Atomically evict old entries and bump package revision BEFORE cancelling obsolete in-flight loads
+        val newRevision = iconCache.invalidatePackage(packageName)
+        cancelObsoleteInFlightForPackage(packageName, newRevision)
     }
 
-    private fun cancelInFlightForPackage(packageName: String) {
+    private fun cancelObsoleteInFlightForPackage(packageName: String, minValidRevision: Int) {
         val prefix = "$packageName/"
         for ((key, deferred) in inFlightIconLoads) {
-            if (key.startsWith(prefix) && inFlightIconLoads.remove(key, deferred)) {
-                deferred.cancel()
+            if (!key.startsWith(prefix)) continue
+            val hashIdx = key.lastIndexOf('#')
+            val keyRevision = if (hashIdx != -1) {
+                key.substring(hashIdx + 1).toIntOrNull()
+            } else {
+                null
+            }
+            if (keyRevision == null || keyRevision < minValidRevision) {
+                if (inFlightIconLoads.remove(key, deferred)) {
+                    deferred.cancel()
+                }
             }
         }
     }

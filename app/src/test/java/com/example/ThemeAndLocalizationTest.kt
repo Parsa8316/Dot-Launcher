@@ -5,6 +5,9 @@ import android.graphics.Bitmap
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalDensity
@@ -16,6 +19,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.test.core.app.ApplicationProvider
@@ -115,6 +119,31 @@ class ThemeAndLocalizationTest {
     }
 
     @Test
+    fun `dynamic color signature change triggers theme refresh cleanly without crashing`() {
+        var signature by mutableIntStateOf(1)
+        var resolveCount = 0
+
+        composeRule.setContent {
+            DotHomeTheme(
+                themeMode = ThemeMode.DARK,
+                accentPalette = AccentPalette.NOTHING_RED,
+                useDynamicColor = true,
+                dynamicColorSignature = signature
+            ) {
+                resolveCount++
+                assertEquals(AmoledBlack, MaterialTheme.colorScheme.background)
+            }
+        }
+        composeRule.waitForIdle()
+        val initialCount = resolveCount
+
+        // Updating signature simulates wallpaper palette change on resume
+        composeRule.runOnIdle { signature = 2 }
+        composeRule.waitForIdle()
+        assertTrue(resolveCount > initialCount)
+    }
+
+    @Test
     fun `settings screen triggers accent palette and dynamic color updates and updates theme immediately`() {
         var selectedAccent: AccentPalette? = null
         var toggledDynamic: Boolean? = null
@@ -183,7 +212,7 @@ class ThemeAndLocalizationTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "fa")
-    fun `persian localization and RTL layout render home, drawer, and settings cleanly`() {
+    fun `persian RTL home screen renders localized UI, icon grid, and LTR clock digits`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val iconBitmap = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).asImageBitmap()
         var capturedLayoutDirection: LayoutDirection? = null
@@ -240,13 +269,18 @@ class ThemeAndLocalizationTest {
         assertEquals("دات لانچر", context.getString(R.string.app_name))
         composeRule.onNodeWithTag("home_screen").assertIsDisplayed()
         composeRule.onNodeWithTag("home_clock_widget").assertIsDisplayed()
+        composeRule.onNodeWithText("14", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("35", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("home_app_grid").assertIsDisplayed()
         composeRule.onNodeWithTag("favorites_dock").assertIsDisplayed()
         composeRule.onNodeWithText("برای همه برنامه‌ها به بالا بکشید").assertIsDisplayed()
     }
 
     @Test
     @Config(sdk = [35], qualifiers = "fa")
-    fun `persian RTL drawer and settings render localized labels and fast scroller without error`() {
+    fun `persian RTL app drawer renders localized labels, accepts Persian search, and displays grid and fast scroller`() {
+        var capturedLayoutDirection: LayoutDirection? = null
+        var capturedQuery = ""
         val uiState = LauncherUiState(
             allApps = sampleApps,
             isLoadingApps = false,
@@ -255,13 +289,14 @@ class ThemeAndLocalizationTest {
 
         composeRule.setContent {
             DotHomeTheme {
+                capturedLayoutDirection = LocalLayoutDirection.current
                 AppDrawerScreen(
                     uiState = uiState,
                     filteredApps = sampleApps,
                     autoFocusNow = false,
                     getCachedIcon = { null },
                     loadIcon = { null },
-                    onSearchQueryChange = {},
+                    onSearchQueryChange = { capturedQuery = it },
                     onSelectSectionLetter = {},
                     onToggleDrawerLayout = {},
                     onRetryDiscovery = {},
@@ -274,14 +309,85 @@ class ThemeAndLocalizationTest {
         }
         composeRule.waitForIdle()
 
+        assertEquals(LayoutDirection.Rtl, capturedLayoutDirection)
         composeRule.onNodeWithTag("app_drawer_screen").assertIsDisplayed()
         composeRule.onNodeWithText("همه برنامه‌ها").assertIsDisplayed()
+        composeRule.onNodeWithTag("drawer_apps_grid").assertIsDisplayed()
         composeRule.onNodeWithTag("drawer_fast_scroller").assertIsDisplayed()
+        composeRule.onNodeWithTag("drawer_search_input").performTextInput("کتاب")
+        assertEquals("کتاب", capturedQuery)
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "fa")
+    fun `persian RTL settings screen renders localized titles and interactive controls`() {
+        var capturedLayoutDirection: LayoutDirection? = null
+        var selectedAccent: AccentPalette? = null
+        var toggledMono: Boolean? = null
+
+        val uiState = LauncherUiState(
+            allApps = sampleApps,
+            isLoadingApps = false,
+            preferences = LauncherPreferences(
+                themeMode = ThemeMode.DARK,
+                accentPalette = AccentPalette.NOTHING_RED,
+                monochromeIcons = false
+            )
+        )
+
+        composeRule.setContent {
+            DotHomeTheme {
+                capturedLayoutDirection = LocalLayoutDirection.current
+                SettingsScreen(
+                    uiState = uiState,
+                    telemetry = LauncherTelemetry(3, 1, 4096L, 8L * 1024L * 1024L),
+                    onBack = {},
+                    onRequestDefaultLauncher = {},
+                    onOpenHomeSettings = {},
+                    onSetThemeMode = {},
+                    onSetAccentPalette = { selectedAccent = it },
+                    onSetUseDynamicColor = {},
+                    onSetShowWallpaper = {},
+                    onOpenWallpaperPicker = {},
+                    onSetMonochromeIcons = { toggledMono = it },
+                    onSetShowIconLabels = {},
+                    onSetHomeColumns = {},
+                    onSetDrawerLayout = {},
+                    onSetDrawerColumns = {},
+                    onSetIconSize = {},
+                    onSetShowClock = {},
+                    onSetUse24HourClock = {},
+                    onSetShowDate = {},
+                    onSetAutoFocusSearch = {},
+                    onSetSwipeDownAction = {},
+                    onSetAnimationLevel = {},
+                    onOpenHiddenApps = {},
+                    onResetSettings = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(LayoutDirection.Rtl, capturedLayoutDirection)
+        composeRule.onNodeWithTag("settings_screen").assertIsDisplayed()
+        composeRule.onNodeWithText("دات لانچر // تنظیمات").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("settings_list")
+            .performScrollToNode(hasTestTag("settings_accent_soft_amber"))
+        composeRule.onNodeWithText("پالت رنگ تاکیدی").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_accent_soft_amber").performClick()
+        assertEquals(AccentPalette.SOFT_AMBER, selectedAccent)
+
+        composeRule.onNodeWithTag("settings_list")
+            .performScrollToNode(hasTestTag("settings_mono_icons_toggle"))
+        composeRule.onNodeWithText("فیلتر تک‌رنگ آیکون‌ها").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_mono_icons_toggle").performClick()
+        assertEquals(true, toggledMono)
     }
 
     @Test
     @Config(sdk = [35], qualifiers = "en")
-    fun `english LTR and large font scale 1_5x render settings and home cleanly`() {
+    fun `english LTR home, drawer, and settings render cleanly at 1_5x large font scale`() {
         val uiState = LauncherUiState(
             allApps = sampleApps,
             isLoadingApps = false,
@@ -292,6 +398,7 @@ class ThemeAndLocalizationTest {
             )
         )
         var direction: LayoutDirection? = null
+        var clickedAccent: AccentPalette? = null
 
         composeRule.setContent {
             val baseDensity = LocalDensity.current
@@ -310,7 +417,7 @@ class ThemeAndLocalizationTest {
                         onRequestDefaultLauncher = {},
                         onOpenHomeSettings = {},
                         onSetThemeMode = {},
-                        onSetAccentPalette = {},
+                        onSetAccentPalette = { clickedAccent = it },
                         onSetUseDynamicColor = {},
                         onSetShowWallpaper = {},
                         onOpenWallpaperPicker = {},
@@ -337,7 +444,8 @@ class ThemeAndLocalizationTest {
         assertEquals(LayoutDirection.Ltr, direction)
         composeRule.onNodeWithTag("settings_screen").assertIsDisplayed()
         composeRule.onNodeWithTag("settings_list")
-            .performScrollToNode(hasTestTag("settings_accent_nothing_red"))
-        assertTrue(true)
+            .performScrollToNode(hasTestTag("settings_accent_electric_blue"))
+        composeRule.onNodeWithTag("settings_accent_electric_blue").performClick()
+        assertEquals(AccentPalette.ELECTRIC_BLUE, clickedAccent)
     }
 }

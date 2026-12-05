@@ -14,7 +14,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -95,91 +94,58 @@ class AndroidAppRepositoryConcurrencyTest {
     }
 
     @Test
-    fun `cache invalidation mid-decode prevents stale insertion and stale return value`() = runBlocking {
-        val decodeStarted = CountDownLatch(1)
-        val allowDecodeFinish = CountDownLatch(1)
-        val staleBitmap = TestBitmap(12, 12)
-        val freshBitmap = TestBitmap(24, 24)
-        val decodeCount = AtomicInteger(0)
-
-        val cache = AppIconCache(maxBytes = 512L * 1024L)
-        val repo = createRepo(cache) { app ->
-            val call = decodeCount.incrementAndGet()
-            if (call == 1) {
-                decodeStarted.countDown()
-                assertTrue(allowDecodeFinish.await(5, TimeUnit.SECONDS))
-                CachedIconEntry(staleBitmap, 4096)
-            } else {
-                CachedIconEntry(freshBitmap, 8192)
-            }
-        }
-
-        val appRev0 = sampleApp(revision = 0)
-        val callerFuture = async(Dispatchers.Default) { repo.loadAppIcon(appRev0) }
-
-        assertTrue(decodeStarted.await(5, TimeUnit.SECONDS))
-        // Simulate package invalidation while decode #1 is still in flight
-        val bumpedRevision = cache.invalidatePackage(appRev0.packageName)
-        assertEquals(1, bumpedRevision)
-        allowDecodeFinish.countDown()
-
-        val staleResult = callerFuture.await()
-        assertNull("Caller must not receive stale bitmap after revision bump", staleResult)
-        assertNull("Cache must not contain stale bitmap", cache.get(appRev0.componentKey))
-        assertEquals(0L, cache.sizeBytes())
-        assertEquals(0, repo.inFlightLoadCount())
-
-        // Fresh request with updated revision decodes and caches new icon
-        val appRev1 = appRev0.copy(iconRevision = 1)
-        val freshResult = repo.loadAppIcon(appRev1)
-        assertSame(freshBitmap, freshResult)
-        assertSame(freshBitmap, cache.getIfRevisionMatches(appRev1.packageName, 1, appRev1.componentKey))
-        assertEquals(8192L, cache.sizeBytes())
-        assertEquals(0, repo.inFlightLoadCount())
-    }
-
-    @Test
-    fun `repository invalidatePackageIcon cancels in-flight decode cleanly and allows revision 1 load`() =
+    fun `invalidation advances revision before obsolete decode finishes, rejects stale bitmap, and allows fresh load`() =
         runBlocking {
             val decodeStarted = CountDownLatch(1)
-            val allowDecodeFinish = CountDownLatch(1)
+            val allowOldDecodeFinish = CountDownLatch(1)
             val staleBitmap = TestBitmap(12, 12)
-            val freshBitmap = TestBitmap(20, 20)
+            val freshBitmap = TestBitmap(24, 24)
             val decodeCalls = AtomicInteger(0)
 
             val cache = AppIconCache(maxBytes = 512L * 1024L)
             val repo = createRepo(cache) { app ->
+                decodeCalls.incrementAndGet()
                 if (app.iconRevision == 0) {
-                    decodeCalls.incrementAndGet()
                     decodeStarted.countDown()
-                    allowDecodeFinish.await(5, TimeUnit.SECONDS)
+                    assertTrue(allowOldDecodeFinish.await(5, TimeUnit.SECONDS))
                     CachedIconEntry(staleBitmap, 4096)
                 } else {
-                    decodeCalls.incrementAndGet()
-                    CachedIconEntry(freshBitmap, 6144)
+                    CachedIconEntry(freshBitmap, 8192)
                 }
             }
 
             val appRev0 = sampleApp(revision = 0)
-            val callerJob = async(Dispatchers.Default) { repo.loadAppIcon(appRev0) }
+            val rev0Caller = async(Dispatchers.Default) { repo.loadAppIcon(appRev0) }
 
             assertTrue(decodeStarted.await(5, TimeUnit.SECONDS))
-            repo.invalidatePackageIcon(appRev0.packageName)
-            allowDecodeFinish.countDown()
 
-            val resultRev0 = callerJob.await()
-            assertNull("Active caller should receive null rather than stale icon", resultRev0)
-            assertNull(cache.get(appRev0.componentKey))
+            // Invalidate while rev-0 decode is blocked
+            repo.invalidatePackageIcon(appRev0.packageName)
+
+            // Revision must ALREADY have advanced to 1 before rev-0 decoder is released
             assertEquals(1, cache.getRevision(appRev0.packageName))
+            assertNull("Stale rev-0 request after invalidation must immediately return null", repo.loadAppIcon(appRev0))
+
+            // Release blocked rev-0 decoder
+            allowOldDecodeFinish.countDown()
+
+            val rev0Result = rev0Caller.await()
+            assertNull("Obsolete rev-0 decode must not return stale bitmap", rev0Result)
+            assertNull("Stale bitmap must never be cached", cache.get(appRev0.componentKey))
+            assertEquals(0L, cache.sizeBytes())
             assertEquals(0, repo.inFlightLoadCount())
 
-            val resultRev1 = repo.loadAppIcon(appRev0.copy(iconRevision = 1))
-            assertSame(freshBitmap, resultRev1)
+            // Fresh request with revision 1 succeeds
+            val appRev1 = appRev0.copy(iconRevision = 1)
+            val rev1Result = repo.loadAppIcon(appRev1)
+            assertSame(freshBitmap, rev1Result)
+            assertSame(freshBitmap, cache.getIfRevisionMatches(appRev1.packageName, 1, appRev1.componentKey))
+            assertEquals(8192L, cache.sizeBytes())
             assertEquals(0, repo.inFlightLoadCount())
         }
 
     @Test
-    fun `cancelling one caller does not abort shared decode for another caller and cleans up map`() =
+    fun `cancelling one caller propagates cancellation without aborting shared decode for other callers`() =
         runBlocking {
             val decodeStarted = CountDownLatch(1)
             val allowDecodeFinish = CountDownLatch(1)
@@ -208,22 +174,106 @@ class AndroidAppRepositoryConcurrencyTest {
             assertTrue(decodeStarted.await(5, TimeUnit.SECONDS))
             caller1.cancel()
             caller1.join()
-            assertTrue(caller1Cancelled)
+            assertTrue("Cancelled caller must observe CancellationException", caller1Cancelled)
 
             allowDecodeFinish.countDown()
             val caller2Result = caller2.await()
             assertSame(sharedBitmap, caller2Result)
             assertEquals(1, decodeCount.get())
-
-            // Allow invokeOnCompletion callback on Dispatchers.IO to complete
-            var remaining = repo.inFlightLoadCount()
-            repeat(20) {
-                if (remaining == 0) return@repeat
-                delay(20)
-                remaining = repo.inFlightLoadCount()
-            }
-            assertEquals(0, remaining)
+            assertEquals(0, repo.inFlightLoadCount())
             assertNotNull(cache.getIfRevisionMatches(app.packageName, 0, app.componentKey))
+        }
+
+    @Test
+    fun `obsolete deferred finishing after replacement cannot remove newer in-flight entry under same key`() =
+        runBlocking {
+            val firstDecodeStarted = CountDownLatch(1)
+            val allowFirstFinish = CountDownLatch(1)
+            val firstExited = CountDownLatch(1)
+            val secondDecodeStarted = CountDownLatch(1)
+            val allowSecondFinish = CountDownLatch(1)
+            val decodeIndex = AtomicInteger(0)
+
+            val bitmap1 = TestBitmap(8, 8)
+            val bitmap2 = TestBitmap(16, 16)
+
+            val cache = AppIconCache(maxBytes = 512L * 1024L)
+            val repo = createRepo(cache) {
+                val n = decodeIndex.incrementAndGet()
+                if (n == 1) {
+                    firstDecodeStarted.countDown()
+                    assertTrue(allowFirstFinish.await(5, TimeUnit.SECONDS))
+                    try {
+                        CachedIconEntry(bitmap1, 2048)
+                    } finally {
+                        firstExited.countDown()
+                    }
+                } else {
+                    secondDecodeStarted.countDown()
+                    assertTrue(allowSecondFinish.await(5, TimeUnit.SECONDS))
+                    CachedIconEntry(bitmap2, 4096)
+                }
+            }
+
+            val app = sampleApp(revision = 0)
+            val oldCaller = async(Dispatchers.Default) { repo.loadAppIcon(app) }
+            assertTrue(firstDecodeStarted.await(5, TimeUnit.SECONDS))
+
+            // Remove old Deferred from map via clearIconCache while its blocking decoder is still running
+            repo.clearIconCache()
+            assertEquals(0, repo.inFlightLoadCount())
+
+            // Start a newer Deferred under the SAME loadKey (componentKey#0)
+            val newCallerA = async(Dispatchers.Default) { repo.loadAppIcon(app) }
+            assertTrue(secondDecodeStarted.await(5, TimeUnit.SECONDS))
+            assertEquals(1, repo.inFlightLoadCount())
+
+            // Release the older obsolete Deferred so its finally/completion runs while newer Deferred is still in-flight
+            allowFirstFinish.countDown()
+            assertTrue(firstExited.await(5, TimeUnit.SECONDS))
+            assertNull(oldCaller.await())
+
+            // Newer Deferred must still remain registered in inFlightIconLoads so another caller deduplicates onto it
+            assertEquals(
+                "Obsolete Deferred must never remove newer Deferred registered under the same key",
+                1,
+                repo.inFlightLoadCount()
+            )
+            val newCallerB = async(Dispatchers.Default) { repo.loadAppIcon(app) }
+
+            allowSecondFinish.countDown()
+            val results = awaitAll(newCallerA, newCallerB)
+            results.forEach { assertSame(bitmap2, it) }
+            assertEquals("Third caller should have shared decode #2, not started decode #3", 2, decodeIndex.get())
+            assertEquals(0, repo.inFlightLoadCount())
+        }
+
+    @Test
+    fun `failed decode does not leak in-flight entry and allows subsequent retry to succeed`() =
+        runBlocking {
+            val attempts = AtomicInteger(0)
+            val recoveredBitmap = TestBitmap(16, 16)
+            val cache = AppIconCache(maxBytes = 512L * 1024L)
+            val repo = createRepo(cache) {
+                when (attempts.incrementAndGet()) {
+                    1 -> throw IllegalStateException("Transient PackageManager decode error")
+                    2 -> null
+                    else -> CachedIconEntry(recoveredBitmap, 4096)
+                }
+            }
+
+            val app = sampleApp()
+            assertNull(repo.loadAppIcon(app))
+            assertEquals(0, repo.inFlightLoadCount())
+
+            assertNull(repo.loadAppIcon(app))
+            assertEquals(0, repo.inFlightLoadCount())
+
+            val recovered = repo.loadAppIcon(app)
+            assertSame(recoveredBitmap, recovered)
+            assertEquals(3, attempts.get())
+            assertEquals(0, repo.inFlightLoadCount())
+            assertEquals(4096L, cache.sizeBytes())
         }
 
     private class TestBitmap(

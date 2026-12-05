@@ -14,8 +14,10 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.model.AccentPalette
 import com.example.model.ThemeMode
 
@@ -136,6 +138,20 @@ private val DotLauncherShapes = Shapes(
 fun supportsDynamicColor(sdkInt: Int = Build.VERSION.SDK_INT): Boolean =
     sdkInt >= Build.VERSION_CODES.S
 
+/**
+ * Computes a lightweight fingerprint of the current Android 12+ Material You system palette.
+ * Returns 0 on API < 31. Used on Activity resume/configuration changes so wallpaper updates
+ * refresh Dynamic Color immediately without polling or unnecessary recompositions.
+ */
+fun readDynamicColorSignature(context: Context): Int {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return 0
+    return runCatching {
+        val accent1 = ContextCompat.getColor(context, android.R.color.system_accent1_500)
+        val neutral1 = ContextCompat.getColor(context, android.R.color.system_neutral1_900)
+        accent1 xor (neutral1 shl 1)
+    }.getOrDefault(0)
+}
+
 fun accentPreviewColor(palette: AccentPalette, isDark: Boolean): Color = when (palette) {
     AccentPalette.NOTHING_RED -> NothingRed
     AccentPalette.ELECTRIC_BLUE -> if (isDark) ElectricBlueDark else ElectricBlueLight
@@ -201,6 +217,7 @@ fun DotHomeTheme(
     themeMode: ThemeMode = ThemeMode.DARK,
     accentPalette: AccentPalette = AccentPalette.NOTHING_RED,
     useDynamicColor: Boolean = false,
+    dynamicColorSignature: Int = 0,
     content: @Composable () -> Unit
 ) {
     val useDarkTheme = when (themeMode) {
@@ -209,7 +226,14 @@ fun DotHomeTheme(
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
     }
     val context = LocalContext.current
-    val colorScheme = remember(useDarkTheme, accentPalette, useDynamicColor) {
+    val uiMode = LocalConfiguration.current.uiMode
+    val colorScheme = remember(
+        useDarkTheme,
+        accentPalette,
+        useDynamicColor,
+        uiMode,
+        dynamicColorSignature
+    ) {
         resolveLauncherColorScheme(
             useDarkTheme = useDarkTheme,
             accentPalette = accentPalette,
