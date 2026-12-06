@@ -189,6 +189,47 @@ class LauncherV15ComposeUiTest {
     }
 
     @Test
+    fun folderDialog_displaysInlineErrorBannerAndRemainsOpenWhenErrorPresent() {
+        val folder = WorkspaceItemModel.FolderItem(
+            id = 9L,
+            pageId = 1L,
+            sortOrder = 0,
+            name = "FullFolder",
+            appComponentKeys = listOf("com.clock/com.clock.Main", "com.mail/com.mail.Main")
+        )
+        composeRule.setContent {
+            DotHomeTheme {
+                FolderOverlayDialog(
+                    folder = folder,
+                    memberApps = listOf(sampleApps[0], sampleApps[1]),
+                    addableApps = emptyList(),
+                    pages = listOf(HomePageModel(1L, "Home", 0)),
+                    iconSizeDp = 56.dp,
+                    monochromeIcons = false,
+                    showLabels = true,
+                    iconPackKey = null,
+                    notificationDotCounts = emptyMap(),
+                    getCachedIcon = { null },
+                    loadIcon = { null },
+                    onDismiss = {},
+                    onAppTap = {},
+                    onRenameFolder = {},
+                    onAddAppToFolder = {},
+                    onRemoveAppFromFolder = {},
+                    onMoveAppToPage = { _, _ -> },
+                    onReorderFolderApp = { _, _ -> },
+                    onDeleteFolder = {},
+                    errorMessage = "Not enough space on this Home page for all apps in this folder."
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("folder_dialog_9").assertIsDisplayed()
+        composeRule.onNodeWithTag("folder_error_banner").assertIsDisplayed()
+        composeRule.onNodeWithTag("folder_app_com.clock").assertIsDisplayed()
+    }
+
+    @Test
     fun pageManagerSheet_disablesDeleteOnSinglePage_andAllowsAddingPage() {
         var createdTitle: String? = null
         composeRule.setContent {

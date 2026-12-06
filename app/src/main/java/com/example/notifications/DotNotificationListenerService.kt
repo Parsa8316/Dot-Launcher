@@ -9,25 +9,30 @@ import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationManagerCompat
 
 /**
- * Optional, privacy-preserving Android [NotificationListenerService] for Dot Launcher 1.5.
+ * Optional, privacy-preserving Android [NotificationListenerService] for Dot Launcher.
  *
- * Strictly observes ONLY `StatusBarNotification.packageName` and `StatusBarNotification.key`
- * to maintain an in-memory per-package dot presence map. Never inspects notification titles,
- * text, extras, actions, images, or contacts, and never persists notification data to disk.
+ * Privacy & battery guarantees:
+ * - Fast-path ignores all incoming callbacks whenever [NotificationDotStore.shared] is disabled,
+ *   retaining zero notification metadata in memory.
+ * - Registers an [ActiveNotificationSnapshotProvider] while connected so enabling Notification Dots
+ *   at runtime immediately synchronizes active unread alerts without restarting the service or polling.
+ * - Strictly observes ONLY `StatusBarNotification.packageName` and `StatusBarNotification.key`
+ *   (plus ongoing / group-summary flags for filtering). Never reads, stores, or logs notification
+ *   titles, text, extras, actions, images, or contacts.
  */
 class DotNotificationListenerService : NotificationListenerService() {
 
+    private val snapshotProvider = ActiveNotificationSnapshotProvider {
+        captureActiveNotificationKeys()
+    }
+
     override fun onListenerConnected() {
         super.onListenerConnected()
-        val entries = runCatching {
-            activeNotifications.orEmpty()
-                .filter(::shouldTrackForDot)
-                .map { sbn -> sbn.packageName to sbn.key }
-        }.getOrDefault(emptyList())
-        NotificationDotStore.shared.replaceActiveNotifications(entries)
+        NotificationDotStore.shared.attachActiveSnapshotProvider(snapshotProvider)
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        if (!NotificationDotStore.shared.isEnabled()) return
         if (sbn == null || !shouldTrackForDot(sbn)) return
         NotificationDotStore.shared.onNotificationPosted(
             packageName = sbn.packageName,
@@ -36,6 +41,7 @@ class DotNotificationListenerService : NotificationListenerService() {
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        if (!NotificationDotStore.shared.isEnabled()) return
         if (sbn == null) return
         NotificationDotStore.shared.onNotificationRemoved(
             packageName = sbn.packageName,
@@ -45,7 +51,21 @@ class DotNotificationListenerService : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
-        NotificationDotStore.shared.onListenerDisconnected()
+        NotificationDotStore.shared.detachActiveSnapshotProvider(snapshotProvider)
+    }
+
+    override fun onDestroy() {
+        NotificationDotStore.shared.detachActiveSnapshotProvider(snapshotProvider)
+        super.onDestroy()
+    }
+
+    private fun captureActiveNotificationKeys(): List<Pair<String, String>> {
+        if (!NotificationDotStore.shared.isEnabled()) return emptyList()
+        return runCatching {
+            activeNotifications.orEmpty()
+                .filter(::shouldTrackForDot)
+                .map { sbn -> sbn.packageName to sbn.key }
+        }.getOrDefault(emptyList())
     }
 
     private fun shouldTrackForDot(sbn: StatusBarNotification): Boolean {

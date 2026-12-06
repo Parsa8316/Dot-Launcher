@@ -11,12 +11,13 @@ enum class BackupErrorType {
     INVALID_JSON,
     UNSUPPORTED_SCHEMA_VERSION,
     VALIDATION_FAILED,
+    PERSISTENCE_ERROR,
     IO_ERROR
 }
 
 data class LauncherBackupPayload(
     val schemaVersion: Int = BACKUP_SCHEMA_VERSION,
-    val appVersion: String = "1.5.0",
+    val appVersion: String = "1.5.1",
     val exportedAtEpochMs: Long = 0L,
     val preferences: LauncherPreferences,
     val pages: List<RestorePageSpec>
@@ -46,4 +47,14 @@ sealed interface BackupRestoreResult {
         val errorType: BackupErrorType,
         val detail: String
     ) : BackupRestoreResult
+}
+
+/**
+ * Outcome of startup check for an interrupted two-phase backup restore left behind
+ * by process death between Room and DataStore commits.
+ */
+sealed interface RestoreRecoveryResult {
+    data object NoPendingRecovery : RestoreRecoveryResult
+    data object RolledBackInterruptedRestore : RestoreRecoveryResult
+    data class RecoveryFailed(val detail: String) : RestoreRecoveryResult
 }

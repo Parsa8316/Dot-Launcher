@@ -76,3 +76,29 @@ data class FolderAppEntity(
     val componentKey: String,
     val sortOrder: Int
 )
+
+object RestoreJournalPhase {
+    const val ROOM_COMMITTED = "ROOM_COMMITTED"
+}
+
+/**
+ * Durable single-row rollback journal persisted inside the same Room transaction as a backup
+ * workspace replacement. If DataStore fails or the process terminates before coordinated restore
+ * completes, startup recovery reads this row to roll both Room and DataStore back to the exact
+ * pre-restore state (preserving live bound AppWidget IDs).
+ */
+@Entity(tableName = "restore_journal")
+data class RestoreJournalEntity(
+    @PrimaryKey
+    val id: Int = SINGLETON_ID,
+    val phase: String,
+    val previousWorkspaceJson: String,
+    val previousPreferencesJson: String,
+    val targetPreferencesJson: String,
+    val previousWidgetIdsCsv: String,
+    val createdAtEpochMs: Long
+) {
+    companion object {
+        const val SINGLETON_ID = 1
+    }
+}

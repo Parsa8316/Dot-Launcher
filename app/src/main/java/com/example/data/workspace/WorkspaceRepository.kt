@@ -33,6 +33,15 @@ sealed interface RestoreItemSpec {
     ) : RestoreItemSpec
 }
 
+/**
+ * Outcome returned when Room atomically replaces the workspace together with a durable
+ * rollback journal entry inside a single transaction.
+ */
+data class WorkspaceRestoreCommitResult(
+    val newSnapshot: WorkspaceSnapshot,
+    val previousWidgetIds: List<Int>
+)
+
 interface WorkspaceRepository {
     val workspace: Flow<WorkspaceSnapshot>
 
@@ -93,7 +102,11 @@ interface WorkspaceRepository {
     ): WorkspaceResult
 
     suspend fun reorderFolderApps(folderId: Long, fromIndex: Int, toIndex: Int): WorkspaceResult
-    suspend fun deleteFolder(folderId: Long, releaseAppsToPage: Boolean): WorkspaceResult
+    suspend fun deleteFolder(
+        folderId: Long,
+        releaseAppsToPage: Boolean,
+        dockComponents: Set<String> = emptySet()
+    ): WorkspaceResult
 
     suspend fun addWidget(
         pageId: Long,
@@ -116,6 +129,15 @@ interface WorkspaceRepository {
     suspend fun markWidgetNeedsRebind(itemId: Long): WorkspaceResult
     suspend fun handlePackageRemoved(packageName: String): List<Int>
     suspend fun replaceWorkspaceAtomic(pages: List<RestorePageSpec>): List<Int>
+
+    suspend fun applyRestoreWithJournal(
+        pages: List<RestorePageSpec>,
+        buildJournal: (firstPageId: Long, previousWidgetIds: List<Int>) -> RestoreJournalEntity
+    ): WorkspaceRestoreCommitResult
+
+    suspend fun rollbackRestoreToSnapshot(snapshot: WorkspaceSnapshot)
+    suspend fun getRestoreJournal(): RestoreJournalEntity?
+    suspend fun clearRestoreJournal()
 
     companion object {
         const val MAX_PAGES = 12
@@ -601,32 +623,79 @@ class RoomWorkspaceRepository(
 
     override suspend fun deleteFolder(
         folderId: Long,
-        releaseAppsToPage: Boolean
+        releaseAppsToPage: Boolean,
+        dockComponents: Set<String>
     ): WorkspaceResult {
         return database.withTransaction {
             val folder = dao.getItemById(folderId) ?: return@withTransaction WorkspaceResult.NotFound
             if (folder.type != WorkspaceItemType.FOLDER) return@withTransaction WorkspaceResult.NotFound
             val pageId = folder.pageId
-            val apps = dao.getFolderApps(folderId)
-            dao.deleteItemById(folderId)
+            val pageItems = dao.getItemsForPage(pageId)
+            val folderApps = dao.getFolderApps(folderId)
 
-            if (releaseAppsToPage && apps.isNotEmpty()) {
-                val existingOnPage = dao.getItemsForPage(pageId)
-                val availableSlots = (WorkspaceRepository.MAX_ITEMS_PER_PAGE - existingOnPage.size)
-                    .coerceAtLeast(0)
-                var nextOrder = (existingOnPage.maxOfOrNull { it.sortOrder } ?: -1) + 1
-                apps.take(availableSlots).forEach { app ->
-                    dao.insertItem(
-                        WorkspaceItemEntity(
-                            pageId = pageId,
-                            type = WorkspaceItemType.APP,
-                            sortOrder = nextOrder++,
-                            componentKey = app.componentKey
-                        )
-                    )
+            if (!releaseAppsToPage) {
+                dao.deleteItemById(folderId)
+                compactPageItemsLocked(pageId)
+                return@withTransaction WorkspaceResult.Success
+            }
+
+            // Compute exact non-duplicate apps to restore BEFORE making any destructive DB change.
+            val allOtherPlacedComponents = HashSet<String>(dockComponents)
+            dao.getAllItemsSync().forEach { item ->
+                if (item.type == WorkspaceItemType.APP && !item.componentKey.isNullOrBlank()) {
+                    allOtherPlacedComponents += item.componentKey
                 }
             }
-            compactPageItemsLocked(pageId)
+            dao.getAllFolderAppsSync().forEach { entry ->
+                if (entry.folderId != folderId && entry.componentKey.isNotBlank()) {
+                    allOtherPlacedComponents += entry.componentKey
+                }
+            }
+
+            val appsToRestore = LinkedHashSet<String>()
+            folderApps.forEach { entry ->
+                val key = entry.componentKey.trim()
+                if (key.isNotEmpty() && key !in allOtherPlacedComponents) {
+                    appsToRestore += key
+                }
+            }
+
+            // Removing the folder frees its own 1 slot on pageId; every restored app must fit.
+            val remainingCountAfterFolderRemoval = (pageItems.size - 1).coerceAtLeast(0)
+            val availableSlots = (WorkspaceRepository.MAX_ITEMS_PER_PAGE - remainingCountAfterFolderRemoval)
+                .coerceAtLeast(0)
+            if (appsToRestore.size > availableSlots) {
+                return@withTransaction WorkspaceResult.LimitReached
+            }
+
+            // Safe to apply mutation: delete folder and splice restored apps at the folder's
+            // original position, preserving both Home page item order and folder app order.
+            val folderIndex = pageItems.indexOfFirst { it.id == folderId }.coerceAtLeast(0)
+            val itemsBefore = pageItems.subList(0, folderIndex).filter { it.id != folderId }
+            val itemsAfter = pageItems.subList(
+                (folderIndex + 1).coerceAtMost(pageItems.size),
+                pageItems.size
+            ).filter { it.id != folderId }
+
+            dao.deleteItemById(folderId)
+
+            var order = 0
+            if (itemsBefore.isNotEmpty()) {
+                dao.updateItems(itemsBefore.map { entity -> entity.copy(sortOrder = order++) })
+            }
+            appsToRestore.forEach { componentKey ->
+                dao.insertItem(
+                    WorkspaceItemEntity(
+                        pageId = pageId,
+                        type = WorkspaceItemType.APP,
+                        sortOrder = order++,
+                        componentKey = componentKey
+                    )
+                )
+            }
+            if (itemsAfter.isNotEmpty()) {
+                dao.updateItems(itemsAfter.map { entity -> entity.copy(sortOrder = order++) })
+            }
             WorkspaceResult.Success
         }
     }
@@ -755,88 +824,198 @@ class RoomWorkspaceRepository(
     override suspend fun replaceWorkspaceAtomic(pages: List<RestorePageSpec>): List<Int> {
         require(pages.isNotEmpty()) { "Workspace restore requires at least one page." }
         return database.withTransaction {
-            val previousWidgetIds = dao.getAllItemsSync()
-                .filter { it.type == WorkspaceItemType.WIDGET && !it.needsRebind }
-                .mapNotNull { it.appWidgetId }
-                .filter { it != AppWidgetManager.INVALID_APPWIDGET_ID }
+            replaceWorkspaceLocked(pages).second
+        }
+    }
 
+    override suspend fun applyRestoreWithJournal(
+        pages: List<RestorePageSpec>,
+        buildJournal: (firstPageId: Long, previousWidgetIds: List<Int>) -> RestoreJournalEntity
+    ): WorkspaceRestoreCommitResult {
+        require(pages.isNotEmpty()) { "Workspace restore requires at least one page." }
+        return database.withTransaction {
+            val (firstPageId, previousWidgetIds) = replaceWorkspaceLocked(pages)
+            val journalEntry = buildJournal(firstPageId, previousWidgetIds)
+            dao.upsertRestoreJournal(journalEntry)
+            val snapshot = buildSnapshot(
+                pages = dao.getPagesSync(),
+                items = dao.getAllItemsSync(),
+                folderApps = dao.getAllFolderAppsSync()
+            )
+            WorkspaceRestoreCommitResult(
+                newSnapshot = snapshot,
+                previousWidgetIds = previousWidgetIds
+            )
+        }
+    }
+
+    override suspend fun rollbackRestoreToSnapshot(snapshot: WorkspaceSnapshot) {
+        database.withTransaction {
             dao.clearAllFolderApps()
             dao.clearAllItems()
             dao.clearAllPages()
 
-            val seenComponents = LinkedHashSet<String>()
-            pages.take(WorkspaceRepository.MAX_PAGES).forEachIndexed { pageIdx, pageSpec ->
-                val pageId = dao.insertPage(
+            snapshot.pages.forEachIndexed { pageIdx, page ->
+                val insertedPageId = dao.insertPage(
                     HomePageEntity(
-                        title = sanitizeTitle(pageSpec.title, fallback = "Page ${pageIdx + 1}"),
+                        id = if (page.id > 0L) page.id else 0L,
+                        title = page.title,
                         sortOrder = pageIdx
                     )
                 )
-                var itemOrder = 0
-                pageSpec.items.take(WorkspaceRepository.MAX_ITEMS_PER_PAGE).forEach { itemSpec ->
-                    when (itemSpec) {
-                        is RestoreItemSpec.App -> {
-                            val key = itemSpec.componentKey.trim()
-                            if (key.isNotEmpty() && seenComponents.add(key)) {
-                                dao.insertItem(
-                                    WorkspaceItemEntity(
-                                        pageId = pageId,
-                                        type = WorkspaceItemType.APP,
-                                        sortOrder = itemOrder++,
-                                        componentKey = key
+                page.items.forEachIndexed { itemIdx, item ->
+                    when (item) {
+                        is WorkspaceItemModel.AppItem -> {
+                            dao.insertItem(
+                                WorkspaceItemEntity(
+                                    id = if (item.id > 0L) item.id else 0L,
+                                    pageId = insertedPageId,
+                                    type = WorkspaceItemType.APP,
+                                    sortOrder = itemIdx,
+                                    componentKey = item.componentKey
+                                )
+                            )
+                        }
+
+                        is WorkspaceItemModel.FolderItem -> {
+                            val folderId = dao.insertItem(
+                                WorkspaceItemEntity(
+                                    id = if (item.id > 0L) item.id else 0L,
+                                    pageId = insertedPageId,
+                                    type = WorkspaceItemType.FOLDER,
+                                    sortOrder = itemIdx,
+                                    folderName = item.name
+                                )
+                            )
+                            item.appComponentKeys.forEachIndexed { appIdx, key ->
+                                dao.insertFolderApp(
+                                    FolderAppEntity(
+                                        folderId = folderId,
+                                        componentKey = key,
+                                        sortOrder = appIdx
                                     )
                                 )
                             }
                         }
 
-                        is RestoreItemSpec.Folder -> {
-                            val folderId = dao.insertItem(
-                                WorkspaceItemEntity(
-                                    pageId = pageId,
-                                    type = WorkspaceItemType.FOLDER,
-                                    sortOrder = itemOrder++,
-                                    folderName = sanitizeTitle(itemSpec.name, fallback = "Folder")
-                                )
-                            )
-                            var appOrder = 0
-                            itemSpec.appComponentKeys
-                                .take(WorkspaceRepository.MAX_APPS_PER_FOLDER)
-                                .forEach { rawKey ->
-                                    val key = rawKey.trim()
-                                    if (key.isNotEmpty() && seenComponents.add(key)) {
-                                        dao.insertFolderApp(
-                                            FolderAppEntity(
-                                                folderId = folderId,
-                                                componentKey = key,
-                                                sortOrder = appOrder++
-                                            )
-                                        )
-                                    }
-                                }
-                        }
-
-                        is RestoreItemSpec.Widget -> {
-                            // Android AppWidget IDs are host/device-local and non-portable across
-                            // restores. Always persist as unbound placeholders requiring user rebind.
+                        is WorkspaceItemModel.WidgetItem -> {
+                            // Preserve exact original appWidgetId & needsRebind state on rollback
                             dao.insertItem(
                                 WorkspaceItemEntity(
-                                    pageId = pageId,
+                                    id = if (item.id > 0L) item.id else 0L,
+                                    pageId = insertedPageId,
                                     type = WorkspaceItemType.WIDGET,
-                                    sortOrder = itemOrder++,
-                                    appWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID,
-                                    widgetProvider = itemSpec.providerComponent.trim(),
-                                    widgetLabel = itemSpec.label.trim().take(64),
-                                    colSpan = itemSpec.colSpan.coerceIn(1, 5),
-                                    rowSpan = itemSpec.rowSpan.coerceIn(1, 5),
-                                    needsRebind = true
+                                    sortOrder = itemIdx,
+                                    appWidgetId = item.appWidgetId,
+                                    widgetProvider = item.providerComponent,
+                                    widgetLabel = item.label,
+                                    colSpan = item.colSpan.coerceIn(1, 5),
+                                    rowSpan = item.rowSpan.coerceIn(1, 5),
+                                    needsRebind = item.needsRebind
                                 )
                             )
                         }
                     }
                 }
             }
-            previousWidgetIds
+            dao.clearRestoreJournal()
         }
+    }
+
+    override suspend fun getRestoreJournal(): RestoreJournalEntity? {
+        return dao.getRestoreJournal()
+    }
+
+    override suspend fun clearRestoreJournal() {
+        dao.clearRestoreJournal()
+    }
+
+    private suspend fun replaceWorkspaceLocked(pages: List<RestorePageSpec>): Pair<Long, List<Int>> {
+        val previousWidgetIds = dao.getAllItemsSync()
+            .filter { it.type == WorkspaceItemType.WIDGET && !it.needsRebind }
+            .mapNotNull { it.appWidgetId }
+            .filter { it != AppWidgetManager.INVALID_APPWIDGET_ID }
+
+        dao.clearAllFolderApps()
+        dao.clearAllItems()
+        dao.clearAllPages()
+
+        var firstPageId = -1L
+        val seenComponents = LinkedHashSet<String>()
+        pages.take(WorkspaceRepository.MAX_PAGES).forEachIndexed { pageIdx, pageSpec ->
+            val pageId = dao.insertPage(
+                HomePageEntity(
+                    title = sanitizeTitle(pageSpec.title, fallback = "Page ${pageIdx + 1}"),
+                    sortOrder = pageIdx
+                )
+            )
+            if (pageIdx == 0) {
+                firstPageId = pageId
+            }
+            var itemOrder = 0
+            pageSpec.items.take(WorkspaceRepository.MAX_ITEMS_PER_PAGE).forEach { itemSpec ->
+                when (itemSpec) {
+                    is RestoreItemSpec.App -> {
+                        val key = itemSpec.componentKey.trim()
+                        if (key.isNotEmpty() && seenComponents.add(key)) {
+                            dao.insertItem(
+                                WorkspaceItemEntity(
+                                    pageId = pageId,
+                                    type = WorkspaceItemType.APP,
+                                    sortOrder = itemOrder++,
+                                    componentKey = key
+                                )
+                            )
+                        }
+                    }
+
+                    is RestoreItemSpec.Folder -> {
+                        val folderId = dao.insertItem(
+                            WorkspaceItemEntity(
+                                pageId = pageId,
+                                type = WorkspaceItemType.FOLDER,
+                                sortOrder = itemOrder++,
+                                folderName = sanitizeTitle(itemSpec.name, fallback = "Folder")
+                            )
+                        )
+                        var appOrder = 0
+                        itemSpec.appComponentKeys
+                            .take(WorkspaceRepository.MAX_APPS_PER_FOLDER)
+                            .forEach { rawKey ->
+                                val key = rawKey.trim()
+                                if (key.isNotEmpty() && seenComponents.add(key)) {
+                                    dao.insertFolderApp(
+                                        FolderAppEntity(
+                                            folderId = folderId,
+                                            componentKey = key,
+                                            sortOrder = appOrder++
+                                        )
+                                    )
+                                }
+                            }
+                    }
+
+                    is RestoreItemSpec.Widget -> {
+                        // Android AppWidget IDs are host/device-local and non-portable across
+                        // restores. Always persist as unbound placeholders requiring user rebind.
+                        dao.insertItem(
+                            WorkspaceItemEntity(
+                                pageId = pageId,
+                                type = WorkspaceItemType.WIDGET,
+                                sortOrder = itemOrder++,
+                                appWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID,
+                                widgetProvider = itemSpec.providerComponent.trim(),
+                                widgetLabel = itemSpec.label.trim().take(64),
+                                colSpan = itemSpec.colSpan.coerceIn(1, 5),
+                                rowSpan = itemSpec.rowSpan.coerceIn(1, 5),
+                                needsRebind = true
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        return firstPageId to previousWidgetIds
     }
 
     private suspend fun isComponentPlacedAnywhereLocked(componentKey: String): Boolean {

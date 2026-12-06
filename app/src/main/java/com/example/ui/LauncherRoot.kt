@@ -67,6 +67,7 @@ fun LauncherRoot(
     val workspace by viewModel.workspace.collectAsStateWithLifecycle()
     val notificationDotCounts by viewModel.notificationDotCounts.collectAsStateWithLifecycle()
     val openFolderId by viewModel.openFolderId.collectAsStateWithLifecycle()
+    val folderActionError by viewModel.folderActionError.collectAsStateWithLifecycle()
     val showPageManager by viewModel.showPageManagerSheet.collectAsStateWithLifecycle()
     val showIconPackDialog by viewModel.showIconPackDialog.collectAsStateWithLifecycle()
     val installedIconPacks by viewModel.installedIconPacks.collectAsStateWithLifecycle()
@@ -79,6 +80,7 @@ fun LauncherRoot(
     val dockFullMsg = stringResource(R.string.action_dock_full, LauncherUiState.MAX_DOCK_APPS)
     val alreadyPlacedMsg = stringResource(R.string.action_already_placed)
     val defaultFolderName = stringResource(R.string.folder_default_name)
+    val folderDeleteInsufficientSpaceMsg = stringResource(R.string.folder_delete_insufficient_space)
     val cannotDeleteLastPageMsg = stringResource(R.string.pages_cannot_delete_last)
     val pagesLimitMsg = stringResource(R.string.pages_limit_reached)
     val iconPackAppliedMsg = stringResource(R.string.settings_icon_pack_applied)
@@ -409,8 +411,13 @@ fun LauncherRoot(
                     viewModel.reorderFolderApps(activeFolder.id, from, to)
                 },
                 onDeleteFolder = { releaseApps ->
-                    viewModel.deleteFolder(activeFolder.id, releaseApps)
-                }
+                    viewModel.deleteFolder(
+                        folderId = activeFolder.id,
+                        releaseAppsToPage = releaseApps,
+                        insufficientSpaceMessage = folderDeleteInsufficientSpaceMsg
+                    )
+                },
+                errorMessage = folderActionError
             )
         }
 

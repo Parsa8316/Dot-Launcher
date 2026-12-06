@@ -102,4 +102,13 @@ interface WorkspaceDao {
 
     @Query("DELETE FROM home_pages")
     suspend fun clearAllPages()
+
+    @Query("SELECT * FROM restore_journal WHERE id = 1 LIMIT 1")
+    suspend fun getRestoreJournal(): RestoreJournalEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRestoreJournal(entry: RestoreJournalEntity)
+
+    @Query("DELETE FROM restore_journal")
+    suspend fun clearRestoreJournal()
 }

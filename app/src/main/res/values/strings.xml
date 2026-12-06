@@ -153,7 +153,7 @@
     <string name="settings_reset_done">Launcher settings reset</string>
 
     <string name="settings_telemetry_format">Apps: %1$d // Icons: %2$d (%3$s / %4$s)</string>
-    <string name="settings_telemetry_detail">v1.5.0 // Lifecycle-bound receivers // Optional NotificationListener</string>
+    <string name="settings_telemetry_detail">v1.5.1 // Lifecycle-bound receivers // Optional NotificationListener</string>
 
     <!-- Hidden Apps Screen -->
     <string name="hidden_apps_title">Hidden Apps</string>
@@ -192,6 +192,7 @@
     <string name="folder_remove_app_cd">Remove app from folder</string>
     <string name="folder_add_app_button">Add App</string>
     <string name="folder_delete">Delete Folder</string>
+    <string name="folder_delete_insufficient_space">Not enough space on this Home page for all apps in this folder. Free space or move some apps before deleting it.</string>
     <string name="action_cancel">Cancel</string>
     <string name="action_close">Close</string>
     <string name="action_create_folder_with_app">Create folder with app</string>
@@ -265,5 +266,6 @@
     <string name="backup_import_too_large">Backup file exceeds the 2 MB safety limit</string>
     <string name="backup_import_unsupported_version">Backup schema version is not supported</string>
     <string name="backup_import_invalid">Invalid or corrupted backup file; existing layout kept</string>
+    <string name="backup_import_restore_failed">Backup restore failed; your previous layout and settings were kept</string>
     <string name="backup_import_failed">Unable to read backup file</string>
 </resources>

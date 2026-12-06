@@ -97,6 +97,9 @@ class LauncherViewModel(
     private val _openFolderId = MutableStateFlow<Long?>(null)
     val openFolderId: StateFlow<Long?> = _openFolderId.asStateFlow()
 
+    private val _folderActionError = MutableStateFlow<String?>(null)
+    val folderActionError: StateFlow<String?> = _folderActionError.asStateFlow()
+
     private val _showPageManagerSheet = MutableStateFlow(false)
     val showPageManagerSheet: StateFlow<Boolean> = _showPageManagerSheet.asStateFlow()
 
@@ -109,12 +112,27 @@ class LauncherViewModel(
     private var shortcutJob: Job? = null
     private var wasHiddenSinceLastVisible: Boolean = false
     private var hasAttemptedLegacyMigration: Boolean = false
+    @Volatile
+    private var startupRecoveryCompleted: Boolean = workspaceRepository == null
 
     init {
+        refreshNotificationAccessStatus()
+        runStartupRestoreRecovery()
         observePreferences()
         observeWorkspace()
         refreshInstalledApps(showLoadingIfEmpty = true)
-        refreshNotificationAccessStatus()
+    }
+
+    private fun runStartupRestoreRecovery() {
+        val repo = workspaceRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            LauncherBackupManager.recoverInterruptedRestoreIfNeeded(
+                workspaceRepository = repo,
+                preferencesRepository = preferencesRepository
+            )
+            startupRecoveryCompleted = true
+            maybeMigrateLegacyWorkspace()
+        }
     }
 
     private fun observePreferences() {
@@ -133,8 +151,8 @@ class LauncherViewModel(
                     appRepository.setSelectedIconPack(requestedPack)
                 }
 
-                // Sync optional notification dots preference
-                notificationDotStore.setEnabled(prefs.notificationDotsEnabled)
+                // Sync optional notification dots preference only when Notification Access is granted
+                syncNotificationDotStoreState(prefs.notificationDotsEnabled)
 
                 maybeSeedInitialDefaults()
                 maybeMigrateLegacyWorkspace()
@@ -150,6 +168,7 @@ class LauncherViewModel(
                 val openId = _openFolderId.value
                 if (openId != null && snapshot.findFolder(openId) == null) {
                     _openFolderId.value = null
+                    _folderActionError.value = null
                 }
             }
         }
@@ -158,7 +177,7 @@ class LauncherViewModel(
     private fun maybeMigrateLegacyWorkspace() {
         val repo = workspaceRepository ?: return
         val prefs = _uiState.value.preferences
-        if (hasAttemptedLegacyMigration || !prefs.hasInitializedDefaults) return
+        if (!startupRecoveryCompleted || hasAttemptedLegacyMigration || !prefs.hasInitializedDefaults) return
         hasAttemptedLegacyMigration = true
         viewModelScope.launch(Dispatchers.IO) {
             val firstPageId = repo.migrateLegacyHomeIfNeeded(
@@ -295,8 +314,16 @@ class LauncherViewModel(
         val granted = runCatching { notificationAccessChecker() }.getOrDefault(false)
         _notificationAccessGranted.value = granted
         if (!granted) {
-            notificationDotStore.clear()
+            notificationDotStore.onPermissionRevoked()
+        } else {
+            syncNotificationDotStoreState(_uiState.value.preferences.notificationDotsEnabled)
         }
+    }
+
+    private fun syncNotificationDotStoreState(preferenceEnabled: Boolean) {
+        val accessGranted = _notificationAccessGranted.value
+        val shouldTrack = preferenceEnabled && accessGranted
+        notificationDotStore.setEnabled(shouldTrack)
     }
 
     private fun maybeSeedInitialDefaults() {
@@ -399,6 +426,7 @@ class LauncherViewModel(
     // Navigation & Screen Transitions
     fun navigateToHome() {
         _openFolderId.value = null
+        _folderActionError.value = null
         _showPageManagerSheet.value = false
         _showIconPackDialog.value = false
         _uiState.update {
@@ -478,6 +506,7 @@ class LauncherViewModel(
             }
             _openFolderId.value != null -> {
                 _openFolderId.value = null
+                _folderActionError.value = null
                 true
             }
             state.activeContextMenuApp != null -> {
@@ -660,10 +689,12 @@ class LauncherViewModel(
     }
 
     fun openFolder(folderId: Long) {
+        _folderActionError.value = null
         _openFolderId.value = folderId
     }
 
     fun closeFolder() {
+        _folderActionError.value = null
         _openFolderId.value = null
     }
 
@@ -818,6 +849,7 @@ class LauncherViewModel(
     ) {
         val repo = workspaceRepository ?: return
         val dockSet = _uiState.value.preferences.dockComponents.toSet()
+        _folderActionError.value = null
         viewModelScope.launch(Dispatchers.IO) {
             when (repo.addAppToFolder(folderId, app.componentKey, dockSet)) {
                 WorkspaceResult.AlreadyPlaced -> showMessage(alreadyPlacedMessage)
@@ -829,6 +861,7 @@ class LauncherViewModel(
 
     fun removeAppFromFolder(folderId: Long, componentKey: String) {
         val repo = workspaceRepository ?: return
+        _folderActionError.value = null
         viewModelScope.launch(Dispatchers.IO) {
             repo.removeAppFromFolder(folderId, componentKey)
         }
@@ -841,10 +874,12 @@ class LauncherViewModel(
         fullMessage: String
     ) {
         val repo = workspaceRepository ?: return
+        _folderActionError.value = null
         viewModelScope.launch(Dispatchers.IO) {
             if (repo.moveAppFromFolderToPage(folderId, componentKey, targetPageId) ==
                 WorkspaceResult.LimitReached
             ) {
+                _folderActionError.value = fullMessage
                 showMessage(fullMessage)
             }
         }
@@ -857,11 +892,39 @@ class LauncherViewModel(
         }
     }
 
-    fun deleteFolder(folderId: Long, releaseAppsToPage: Boolean) {
+    fun deleteFolder(
+        folderId: Long,
+        releaseAppsToPage: Boolean,
+        insufficientSpaceMessage: String = ""
+    ) {
         val repo = workspaceRepository ?: return
-        _openFolderId.value = null
+        val dockSet = _uiState.value.preferences.dockComponents.toSet()
         viewModelScope.launch(Dispatchers.IO) {
-            repo.deleteFolder(folderId, releaseAppsToPage)
+            when (repo.deleteFolder(folderId, releaseAppsToPage, dockSet)) {
+                WorkspaceResult.Success -> {
+                    _folderActionError.value = null
+                    if (_openFolderId.value == folderId) {
+                        _openFolderId.value = null
+                    }
+                }
+
+                WorkspaceResult.LimitReached -> {
+                    // Keep the folder open & accessible so the user can move or remove apps first.
+                    if (insufficientSpaceMessage.isNotBlank()) {
+                        _folderActionError.value = insufficientSpaceMessage
+                        showMessage(insufficientSpaceMessage)
+                    }
+                }
+
+                WorkspaceResult.NotFound -> {
+                    _folderActionError.value = null
+                    if (_openFolderId.value == folderId) {
+                        _openFolderId.value = null
+                    }
+                }
+
+                else -> Unit
+            }
         }
     }
 
@@ -950,13 +1013,19 @@ class LauncherViewModel(
     // Notification Dots
     fun setNotificationDotsEnabled(enabled: Boolean) {
         viewModelScope.launch {
-            notificationDotStore.setEnabled(enabled)
+            if (enabled) {
+                val granted = runCatching { notificationAccessChecker() }.getOrDefault(false)
+                _notificationAccessGranted.value = granted
+                notificationDotStore.setEnabled(granted)
+            } else {
+                notificationDotStore.setEnabled(false)
+            }
             preferencesRepository.setNotificationDotsEnabled(enabled)
         }
     }
 
     // Backup & Restore (SAF)
-    suspend fun buildBackupJson(appVersion: String = "1.5.0"): String {
+    suspend fun buildBackupJson(appVersion: String = "1.5.1"): String {
         val snapshot = workspaceRepository?.getSnapshot() ?: _workspace.value
         return LauncherBackupManager.exportToJson(
             preferences = _uiState.value.preferences,

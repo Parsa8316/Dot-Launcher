@@ -142,6 +142,8 @@ class LauncherBackupManagerTest {
         assertEquals(AppWidgetManager.INVALID_APPWIDGET_ID, restoredWidget.appWidgetId)
         assertTrue(restoredWidget.needsRebind)
         assertEquals("com.weather/ClockWidget", restoredWidget.providerComponent)
+        // Restore journal must be cleared on success
+        assertNull(workspaceRepo.getRestoreJournal())
     }
 
     @Test
@@ -223,5 +225,315 @@ class LauncherBackupManagerTest {
         assertEquals(initialPageId, intact.pages[0].id)
         assertEquals("SafePage", intact.pages[0].title)
         assertEquals(ThemeMode.DARK, prefsRepo.preferencesFlow.first().themeMode)
+    }
+
+    @Test
+    fun restoreFromJson_whenRoomWriteFails_preservesDataStoreRoomAndBoundWidgetIds() = runTest {
+        val page1 = workspaceRepo.migrateLegacyHomeIfNeeded(
+            listOf("com.orig/Main"),
+            listOf("com.dock/Orig"),
+            "OriginalPage"
+        )
+        workspaceRepo.addWidget(page1, 501, "com.clock/LiveWidget", "Clock", 4, 2)
+        prefsRepo.setThemeMode(ThemeMode.DARK)
+        prefsRepo.setAccentPalette(AccentPalette.NOTHING_RED)
+        prefsRepo.saveDockComponents(listOf("com.dock/Orig"))
+        prefsRepo.setActiveHomePageId(page1)
+
+        val snapshotBefore = workspaceRepo.getSnapshot()
+        val prefsBefore = prefsRepo.readCurrentPreferences()
+
+        val failingRoomRepo = object : com.example.data.workspace.WorkspaceRepository by workspaceRepo {
+            override suspend fun applyRestoreWithJournal(
+                pages: List<com.example.data.workspace.RestorePageSpec>,
+                buildJournal: (firstPageId: Long, previousWidgetIds: List<Int>) -> com.example.data.workspace.RestoreJournalEntity
+            ): com.example.data.workspace.WorkspaceRestoreCommitResult {
+                throw IllegalStateException("Simulated SQLite write failure")
+            }
+        }
+
+        val incomingJson = buildValidBackupJson(
+            pageTitle = "IncomingPage",
+            appKey = "com.new/Main",
+            themeMode = ThemeMode.LIGHT,
+            accentPalette = AccentPalette.SOFT_AMBER
+        )
+
+        val releasedWidgetIds = mutableListOf<Int>()
+        val result = LauncherBackupManager.restoreFromJson(
+            rawJson = incomingJson,
+            installedComponentKeys = setOf("com.orig/Main", "com.new/Main", "com.dock/Orig"),
+            isIconPackInstalled = { false },
+            workspaceRepository = failingRoomRepo,
+            preferencesRepository = prefsRepo
+        )
+        if (result is BackupRestoreResult.Success) {
+            releasedWidgetIds += result.previousWidgetIdsToRelease
+        }
+
+        assertTrue(result is BackupRestoreResult.Failure)
+        assertEquals(BackupErrorType.PERSISTENCE_ERROR, (result as BackupRestoreResult.Failure).errorType)
+        assertTrue(releasedWidgetIds.isEmpty())
+        assertEquals(snapshotBefore, workspaceRepo.getSnapshot())
+        assertEquals(prefsBefore, prefsRepo.readCurrentPreferences())
+        assertNull(workspaceRepo.getRestoreJournal())
+    }
+
+    @Test
+    fun restoreFromJson_whenDataStoreWriteFailsAfterRoomCommit_rollsBackRoomWithBoundWidgetsIntact() = runTest {
+        val page1 = workspaceRepo.migrateLegacyHomeIfNeeded(
+            listOf("com.orig/Main"),
+            listOf("com.dock/Orig"),
+            "OriginalHome"
+        )
+        workspaceRepo.createFolder(page1, "Daily", listOf("com.notes/Main"), setOf("com.dock/Orig"))
+        workspaceRepo.addWidget(page1, 612, "com.weather/LiveWidget", "Live Weather", 4, 2)
+        prefsRepo.setThemeMode(ThemeMode.DARK)
+        prefsRepo.setAccentPalette(AccentPalette.SOFT_AMBER)
+        prefsRepo.saveDockComponents(listOf("com.dock/Orig"))
+        prefsRepo.setActiveHomePageId(page1)
+
+        val snapshotBefore = workspaceRepo.getSnapshot()
+        val prefsBefore = prefsRepo.readCurrentPreferences()
+
+        var applyCalls = 0
+        val failingPrefsStore = object : com.example.data.PreferencesBackupStore {
+            override suspend fun readCurrentPreferences(): LauncherPreferences =
+                prefsRepo.readCurrentPreferences()
+
+            override suspend fun applyRestoredPreferences(
+                restored: LauncherPreferences,
+                firstPageId: Long
+            ) {
+                applyCalls++
+                if (applyCalls == 1) {
+                    throw java.io.IOException("Simulated DataStore disk full error")
+                }
+                prefsRepo.applyRestoredPreferences(restored, firstPageId)
+            }
+        }
+
+        val incomingJson = buildValidBackupJson(
+            pageTitle = "NewPage",
+            appKey = "com.new/Main",
+            themeMode = ThemeMode.LIGHT,
+            accentPalette = AccentPalette.ELECTRIC_BLUE
+        )
+
+        val releasedWidgetIds = mutableListOf<Int>()
+        val result = LauncherBackupManager.restoreFromJson(
+            rawJson = incomingJson,
+            installedComponentKeys = setOf("com.orig/Main", "com.notes/Main", "com.new/Main", "com.dock/Orig"),
+            isIconPackInstalled = { false },
+            workspaceRepository = workspaceRepo,
+            preferencesRepository = failingPrefsStore
+        )
+        if (result is BackupRestoreResult.Success) {
+            releasedWidgetIds += result.previousWidgetIdsToRelease
+        }
+
+        // Restore must report failure and NEVER delete bound widget IDs
+        assertTrue(result is BackupRestoreResult.Failure)
+        assertEquals(BackupErrorType.PERSISTENCE_ERROR, (result as BackupRestoreResult.Failure).errorType)
+        assertTrue(releasedWidgetIds.isEmpty())
+
+        // Room must be rolled back to the EXACT pre-restore workspace including bound appWidgetId = 612
+        val snapshotAfter = workspaceRepo.getSnapshot()
+        assertEquals(snapshotBefore, snapshotAfter)
+        val restoredWidget = snapshotAfter.pages.single().items
+            .filterIsInstance<WorkspaceItemModel.WidgetItem>()
+            .single()
+        assertEquals(612, restoredWidget.appWidgetId)
+        assertFalse(restoredWidget.needsRebind)
+        assertEquals("Live Weather", restoredWidget.label)
+
+        // DataStore must remain at pre-restore settings and rollback journal must be cleared
+        assertEquals(prefsBefore, prefsRepo.readCurrentPreferences())
+        assertNull(workspaceRepo.getRestoreJournal())
+    }
+
+    @Test
+    fun recoverInterruptedRestoreIfNeeded_afterSimulatedProcessDeath_rollsBackBothRoomAndDataStore() = runTest {
+        val page1 = workspaceRepo.migrateLegacyHomeIfNeeded(
+            listOf("com.orig/Main"),
+            listOf("com.dock/Orig"),
+            "BeforeCrashPage"
+        )
+        workspaceRepo.addWidget(page1, 777, "com.clock/LiveClock", "Live Clock", 4, 2)
+        prefsRepo.setThemeMode(ThemeMode.DARK)
+        prefsRepo.setAccentPalette(AccentPalette.NOTHING_RED)
+        prefsRepo.saveDockComponents(listOf("com.dock/Orig"))
+        prefsRepo.setActiveHomePageId(page1)
+
+        val snapshotBefore = workspaceRepo.getSnapshot()
+        val prefsBefore = prefsRepo.readCurrentPreferences()
+
+        // Simulate process death right after Phase 1 (Room committed new workspace + restore_journal)
+        // and even partial DataStore drift before journal cleanup.
+        val prevWorkspaceJson = LauncherBackupManager.encodeExactSnapshot(snapshotBefore)
+        val exportedBeforeJson = LauncherBackupManager.exportToJson(prefsBefore, snapshotBefore)
+        val prevPrefsJson = org.json.JSONObject(exportedBeforeJson)
+            .getJSONObject("preferences")
+            .apply {
+                put("homePinnedComponents", org.json.JSONArray(prefsBefore.homePinnedComponents))
+                put("hasInitializedDefaults", prefsBefore.hasInitializedDefaults)
+                put("activeHomePageId", prefsBefore.activeHomePageId)
+            }
+            .toString()
+
+        workspaceRepo.applyRestoreWithJournal(
+            pages = listOf(
+                com.example.data.workspace.RestorePageSpec(
+                    title = "UnfinishedRestorePage",
+                    items = listOf(com.example.data.workspace.RestoreItemSpec.App("com.new/Main"))
+                )
+            )
+        ) { _, prevWidgetIds ->
+            com.example.data.workspace.RestoreJournalEntity(
+                phase = com.example.data.workspace.RestoreJournalPhase.ROOM_COMMITTED,
+                previousWorkspaceJson = prevWorkspaceJson,
+                previousPreferencesJson = prevPrefsJson,
+                targetPreferencesJson = "{}",
+                previousWidgetIdsCsv = prevWidgetIds.joinToString(","),
+                createdAtEpochMs = 1000L
+            )
+        }
+        // Simulate partial DataStore mutation before crash
+        prefsRepo.setThemeMode(ThemeMode.LIGHT)
+
+        // Confirm journal exists and Room currently shows the interrupted state
+        assertTrue(workspaceRepo.getRestoreJournal() != null)
+        assertEquals("UnfinishedRestorePage", workspaceRepo.getSnapshot().pages.single().title)
+
+        // Simulate fresh app launch inspecting the database
+        val freshWorkspaceRepo = RoomWorkspaceRepository(db)
+        val recovery = LauncherBackupManager.recoverInterruptedRestoreIfNeeded(
+            workspaceRepository = freshWorkspaceRepo,
+            preferencesRepository = prefsRepo
+        )
+        assertEquals(com.example.data.backup.RestoreRecoveryResult.RolledBackInterruptedRestore, recovery)
+
+        // Verify both Room (with original bound widget ID 777) and DataStore rolled back cleanly
+        val recoveredSnap = freshWorkspaceRepo.getSnapshot()
+        assertEquals(snapshotBefore, recoveredSnap)
+        val widget = recoveredSnap.pages.single().items
+            .filterIsInstance<WorkspaceItemModel.WidgetItem>()
+            .single()
+        assertEquals(777, widget.appWidgetId)
+        assertFalse(widget.needsRebind)
+
+        val recoveredPrefs = prefsRepo.readCurrentPreferences()
+        assertEquals(ThemeMode.DARK, recoveredPrefs.themeMode)
+        assertEquals(AccentPalette.NOTHING_RED, recoveredPrefs.accentPalette)
+        assertEquals(listOf("com.dock/Orig"), recoveredPrefs.dockComponents)
+        assertEquals(page1, recoveredPrefs.activeHomePageId)
+        assertNull(freshWorkspaceRepo.getRestoreJournal())
+
+        // Subsequent launch must see no pending recovery
+        val secondRecovery = LauncherBackupManager.recoverInterruptedRestoreIfNeeded(
+            workspaceRepository = freshWorkspaceRepo,
+            preferencesRepository = prefsRepo
+        )
+        assertEquals(com.example.data.backup.RestoreRecoveryResult.NoPendingRecovery, secondRecovery)
+    }
+
+    @Test
+    fun obsoleteWidgetIds_notDeletedOnFailure_deletedOnlyAfterSuccessfulCommit() = runTest {
+        val page1 = workspaceRepo.migrateLegacyHomeIfNeeded(listOf("com.orig/Main"), emptyList(), "Home")
+        workspaceRepo.addWidget(page1, 801, "com.w/One", "W1", 4, 2)
+        workspaceRepo.addWidget(page1, 802, "com.w/Two", "W2", 4, 2)
+
+        val deletedHostWidgetIds = mutableListOf<Int>()
+        val validBackup = buildValidBackupJson(
+            pageTitle = "Restored",
+            appKey = "com.orig/Main",
+            themeMode = ThemeMode.LIGHT,
+            accentPalette = AccentPalette.ELECTRIC_BLUE
+        )
+
+        // 1. Failing DataStore attempt -> 0 widget IDs deleted
+        val alwaysFailingPrefs = object : com.example.data.PreferencesBackupStore {
+            override suspend fun readCurrentPreferences(): LauncherPreferences =
+                prefsRepo.readCurrentPreferences()
+
+            override suspend fun applyRestoredPreferences(
+                restored: LauncherPreferences,
+                firstPageId: Long
+            ) {
+                throw IllegalStateException("Forced DataStore failure")
+            }
+        }
+        val failedResult = LauncherBackupManager.restoreFromJson(
+            rawJson = validBackup,
+            installedComponentKeys = setOf("com.orig/Main"),
+            isIconPackInstalled = { false },
+            workspaceRepository = workspaceRepo,
+            preferencesRepository = alwaysFailingPrefs
+        )
+        if (failedResult is BackupRestoreResult.Success) {
+            deletedHostWidgetIds += failedResult.previousWidgetIdsToRelease
+        }
+        assertTrue(failedResult is BackupRestoreResult.Failure)
+        assertTrue(deletedHostWidgetIds.isEmpty())
+
+        // 2. Subsequent healthy restore -> both obsolete bound IDs returned strictly after commit
+        val successResult = LauncherBackupManager.restoreFromJson(
+            rawJson = validBackup,
+            installedComponentKeys = setOf("com.orig/Main"),
+            isIconPackInstalled = { false },
+            workspaceRepository = workspaceRepo,
+            preferencesRepository = prefsRepo
+        )
+        assertTrue(successResult is BackupRestoreResult.Success)
+        deletedHostWidgetIds += (successResult as BackupRestoreResult.Success).previousWidgetIdsToRelease
+        assertEquals(listOf(801, 802), deletedHostWidgetIds)
+        assertNull(workspaceRepo.getRestoreJournal())
+    }
+
+    private fun buildValidBackupJson(
+        pageTitle: String,
+        appKey: String,
+        themeMode: ThemeMode,
+        accentPalette: AccentPalette
+    ): String {
+        return """
+            {
+              "schemaVersion": 1,
+              "appVersion": "1.5.1",
+              "exportedAtEpochMs": 1700000000000,
+              "preferences": {
+                "themeMode": "${themeMode.name}",
+                "accentPalette": "${accentPalette.name}",
+                "useDynamicColor": false,
+                "homeColumns": 4,
+                "drawerColumns": 4,
+                "drawerLayout": "GRID",
+                "iconSize": "MEDIUM",
+                "showIconLabels": true,
+                "showClock": true,
+                "showDate": true,
+                "use24HourClock": true,
+                "showSystemWallpaper": false,
+                "monochromeIcons": false,
+                "animationLevel": "STANDARD",
+                "autoFocusSearch": false,
+                "swipeDownAction": "QUICK_SEARCH",
+                "selectedIconPackPackage": null,
+                "notificationDotsEnabled": false,
+                "dockComponents": [],
+                "hiddenPackages": []
+              },
+              "pages": [
+                {
+                  "id": 1,
+                  "title": "$pageTitle",
+                  "sortOrder": 0,
+                  "items": [
+                    { "id": 10, "type": "APP", "sortOrder": 0, "componentKey": "$appKey" }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
     }
 }

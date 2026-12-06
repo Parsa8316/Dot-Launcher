@@ -93,7 +93,8 @@ fun FolderOverlayDialog(
     onRemoveAppFromFolder: (String) -> Unit,
     onMoveAppToPage: (String, Long) -> Unit,
     onReorderFolderApp: (Int, Int) -> Unit,
-    onDeleteFolder: (Boolean) -> Unit
+    onDeleteFolder: (Boolean) -> Unit,
+    errorMessage: String? = null
 ) {
     BackHandler(onBack = onDismiss)
 
@@ -401,6 +402,24 @@ fun FolderOverlayDialog(
                                     }
                                 }
                             }
+                        }
+                    }
+
+                    if (!errorMessage.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("folder_error_banner")
+                        ) {
+                            Text(
+                                text = errorMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            )
                         }
                     }
 

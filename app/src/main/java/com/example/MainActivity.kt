@@ -350,6 +350,7 @@ class MainActivity : ComponentActivity() {
                         BackupErrorType.UNSUPPORTED_SCHEMA_VERSION -> R.string.backup_import_unsupported_version
                         BackupErrorType.INVALID_JSON,
                         BackupErrorType.VALIDATION_FAILED -> R.string.backup_import_invalid
+                        BackupErrorType.PERSISTENCE_ERROR -> R.string.backup_import_restore_failed
                         BackupErrorType.IO_ERROR -> R.string.backup_import_failed
                     }
                     viewModel.showMessage(getString(msgRes))

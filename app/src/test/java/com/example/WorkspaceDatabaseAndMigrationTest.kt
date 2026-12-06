@@ -195,11 +195,133 @@ class WorkspaceDatabaseAndMigrationTest {
     }
 
     @Test
-    fun roomMigration_v1ToV2_preservesExistingPagesItemsFoldersAndWidgets() = runTest {
-        val dbName = "migration_test_workspace.db"
+    fun deleteFolder_releasingAppsWhenAllFitAtExactLimit_restoresEveryAppOnceInOrder() = runTest {
+        // 30 standalone apps + 1 folder containing 2 apps = 31 items.
+        // Deleting the folder frees 1 slot and releases 2 apps -> exact MAX_ITEMS_PER_PAGE (32).
+        val standaloneBefore = (1..2).map { "com.before$it/Main" }
+        val standaloneAfter = (3..30).map { "com.after$it/Main" }
+        val page1 = repo.migrateLegacyHomeIfNeeded(standaloneBefore, emptyList(), "Home")
+        val folderId = repo.createFolder(
+            pageId = page1,
+            name = "FullFit",
+            componentKeys = listOf("com.folder.first/Main", "com.folder.second/Main"),
+            dockComponents = emptySet()
+        )!!
+        standaloneAfter.forEach { key ->
+            assertEquals(WorkspaceResult.Success, repo.addAppToPage(page1, key, emptySet()))
+        }
+        assertEquals(31, repo.getSnapshot().pages.first().items.size)
+
+        val result = repo.deleteFolder(folderId, releaseAppsToPage = true, dockComponents = emptySet())
+        assertEquals(WorkspaceResult.Success, result)
+
+        val snap = repo.getSnapshot()
+        assertEquals(null, snap.findFolder(folderId))
+        val items = snap.pages.first().items
+        assertEquals(com.example.data.workspace.WorkspaceRepository.MAX_ITEMS_PER_PAGE, items.size)
+
+        val keys = items.map { (it as WorkspaceItemModel.AppItem).componentKey }
+        val expectedOrder = standaloneBefore +
+            listOf("com.folder.first/Main", "com.folder.second/Main") +
+            standaloneAfter
+        assertEquals(expectedOrder, keys)
+        assertEquals(keys.size, keys.toSet().size)
+        assertEquals((0 until 32).toList(), items.map { it.sortOrder })
+    }
+
+    @Test
+    fun deleteFolder_releasingAppsWhenDestinationPageLacksCapacity_abortsWithZeroMutation() = runTest {
+        // 31 standalone apps + 1 folder containing 2 apps = 32 items (full page).
+        // Deleting folder frees 1 slot, which cannot fit 2 apps -> must abort cleanly!
+        val standaloneApps = (1..31).map { "com.app$it/Main" }
+        val page1 = repo.migrateLegacyHomeIfNeeded(standaloneApps.take(5), emptyList(), "Home")
+        val folderId = repo.createFolder(
+            pageId = page1,
+            name = "KeepMe",
+            componentKeys = listOf("com.f.alpha/Main", "com.f.beta/Main"),
+            dockComponents = emptySet()
+        )!!
+        standaloneApps.drop(5).forEach { key ->
+            assertEquals(WorkspaceResult.Success, repo.addAppToPage(page1, key, emptySet()))
+        }
+
+        val snapshotBefore = repo.getSnapshot()
+        assertEquals(32, snapshotBefore.pages.first().items.size)
+
+        val result = repo.deleteFolder(folderId, releaseAppsToPage = true, dockComponents = emptySet())
+        assertEquals(WorkspaceResult.LimitReached, result)
+
+        // Entire workspace snapshot (pages, item IDs, sortOrders, folder name, folder apps) must be identical
+        val snapshotAfter = repo.getSnapshot()
+        assertEquals(snapshotBefore, snapshotAfter)
+
+        val survivingFolder = snapshotAfter.findFolder(folderId)
+        assertNotNull(survivingFolder)
+        assertEquals("KeepMe", survivingFolder!!.name)
+        assertEquals(listOf("com.f.alpha/Main", "com.f.beta/Main"), survivingFolder.appComponentKeys)
+        assertTrue("com.f.alpha/Main" in snapshotAfter.allPlacedComponentKeys())
+        assertTrue("com.f.beta/Main" in snapshotAfter.allPlacedComponentKeys())
+    }
+
+    @Test
+    fun deleteFolder_releasingAppsRespectsDuplicatePreventionAcrossPagesFoldersAndDock() = runTest {
+        // 31 standalone apps + 1 folder with 2 apps where 1 app is now in Dock -> only 1 net app to release -> fits in 32!
+        val standaloneApps = (1..31).map { "com.app$it/Main" }
+        val page1 = repo.migrateLegacyHomeIfNeeded(standaloneApps, emptyList(), "Home")
+        // Temporarily make room? No, 31 standalone + 1 folder = 32 items total on page1.
+        val folderId = repo.createFolder(
+            pageId = page1,
+            name = "WithDockDup",
+            componentKeys = listOf("com.docked/Main", "com.unique/Main"),
+            dockComponents = emptySet()
+        )!!
+        assertEquals(32, repo.getSnapshot().pages.first().items.size)
+
+        // Now com.docked/Main is in Dock -> only com.unique/Main needs to be released (1 slot freed, 1 needed)
+        val result = repo.deleteFolder(
+            folderId = folderId,
+            releaseAppsToPage = true,
+            dockComponents = setOf("com.docked/Main")
+        )
+        assertEquals(WorkspaceResult.Success, result)
+
+        val pageItems = repo.getSnapshot().pages.first().items
+            .filterIsInstance<WorkspaceItemModel.AppItem>()
+            .map { it.componentKey }
+        assertEquals(32, pageItems.size)
+        assertTrue("com.unique/Main" in pageItems)
+        assertFalse("com.docked/Main" in pageItems)
+        assertEquals(pageItems.size, pageItems.toSet().size)
+    }
+
+    @Test
+    fun deleteFolder_destructiveMode_removesFolderWithoutReleasingAppsEvenWhenPageFull() = runTest {
+        val standaloneApps = (1..31).map { "com.app$it/Main" }
+        val page1 = repo.migrateLegacyHomeIfNeeded(standaloneApps, emptyList(), "Home")
+        val folderId = repo.createFolder(
+            pageId = page1,
+            name = "Discard",
+            componentKeys = listOf("com.drop1/Main", "com.drop2/Main"),
+            dockComponents = emptySet()
+        )!!
+        assertEquals(32, repo.getSnapshot().pages.first().items.size)
+
+        val result = repo.deleteFolder(folderId, releaseAppsToPage = false)
+        assertEquals(WorkspaceResult.Success, result)
+
+        val snap = repo.getSnapshot()
+        assertEquals(null, snap.findFolder(folderId))
+        assertEquals(31, snap.pages.first().items.size)
+        assertFalse("com.drop1/Main" in snap.allPlacedComponentKeys())
+        assertFalse("com.drop2/Main" in snap.allPlacedComponentKeys())
+    }
+
+    @Test
+    fun roomMigration_v1ToV3_preservesExistingPagesItemsFoldersAndWidgets() = runTest {
+        val dbName = "migration_test_workspace_v1_v3.db"
         context.deleteDatabase(dbName)
 
-        // 1. Create a real SQLite database matching schema v1 (before widgetLabel & needsRebind)
+        // 1. Create a real SQLite database matching schema v1 (before widgetLabel, needsRebind & restore_journal)
         val v1Helper = object : SQLiteOpenHelper(context, dbName, null, 1) {
             override fun onCreate(sqlite: SQLiteDatabase) {
                 sqlite.execSQL(
@@ -266,10 +388,10 @@ class WorkspaceDatabaseAndMigrationTest {
         v1Helper.writableDatabase.close()
         v1Helper.close()
 
-        // 2. Open with Room v2 + explicit MIGRATION_1_2 and verify every row survived intact
+        // 2. Open with Room v3 + explicit MIGRATION_1_2 & MIGRATION_2_3 and verify every row survived intact
         val migratedDb = Room.databaseBuilder(context, WorkspaceDatabase::class.java, dbName)
             .allowMainThreadQueries()
-            .addMigrations(WorkspaceDatabase.MIGRATION_1_2)
+            .addMigrations(WorkspaceDatabase.MIGRATION_1_2, WorkspaceDatabase.MIGRATION_2_3)
             .build()
         try {
             val migratedRepo = RoomWorkspaceRepository(migratedDb)
@@ -290,6 +412,106 @@ class WorkspaceDatabaseAndMigrationTest {
             assertEquals("com.weather/Widget", widget.providerComponent)
             assertFalse(widget.needsRebind)
             assertNotNull(widget.label)
+            assertEquals(null, migratedRepo.getRestoreJournal())
+        } finally {
+            migratedDb.close()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun roomMigration_v2ToV3_preservesExistingWorkspaceAndAddsRestoreJournalTable() = runTest {
+        val dbName = "migration_test_workspace_v2_v3.db"
+        context.deleteDatabase(dbName)
+
+        // 1. Create a real SQLite database matching schema v2 (v1.5.0 schema without restore_journal)
+        val v2Helper = object : SQLiteOpenHelper(context, dbName, null, 2) {
+            override fun onCreate(sqlite: SQLiteDatabase) {
+                sqlite.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `home_pages` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `sortOrder` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                sqlite.execSQL("CREATE INDEX IF NOT EXISTS `index_home_pages_sortOrder` ON `home_pages` (`sortOrder`)")
+                sqlite.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `workspace_items` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `pageId` INTEGER NOT NULL,
+                        `type` TEXT NOT NULL,
+                        `sortOrder` INTEGER NOT NULL,
+                        `componentKey` TEXT,
+                        `folderName` TEXT,
+                        `appWidgetId` INTEGER,
+                        `widgetProvider` TEXT,
+                        `widgetLabel` TEXT,
+                        `colSpan` INTEGER NOT NULL,
+                        `rowSpan` INTEGER NOT NULL,
+                        `needsRebind` INTEGER NOT NULL DEFAULT 0,
+                        FOREIGN KEY(`pageId`) REFERENCES `home_pages`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                sqlite.execSQL("CREATE INDEX IF NOT EXISTS `index_workspace_items_pageId_sortOrder` ON `workspace_items` (`pageId`, `sortOrder`)")
+                sqlite.execSQL("CREATE INDEX IF NOT EXISTS `index_workspace_items_componentKey` ON `workspace_items` (`componentKey`)")
+                sqlite.execSQL("CREATE INDEX IF NOT EXISTS `index_workspace_items_appWidgetId` ON `workspace_items` (`appWidgetId`)")
+                sqlite.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `folder_apps` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `folderId` INTEGER NOT NULL,
+                        `componentKey` TEXT NOT NULL,
+                        `sortOrder` INTEGER NOT NULL,
+                        FOREIGN KEY(`folderId`) REFERENCES `workspace_items`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                sqlite.execSQL("CREATE INDEX IF NOT EXISTS `index_folder_apps_folderId_sortOrder` ON `folder_apps` (`folderId`, `sortOrder`)")
+                sqlite.execSQL("CREATE INDEX IF NOT EXISTS `index_folder_apps_componentKey` ON `folder_apps` (`componentKey`)")
+
+                sqlite.execSQL("INSERT INTO home_pages (id, title, sortOrder) VALUES (1, 'Home', 0)")
+                sqlite.execSQL(
+                    "INSERT INTO workspace_items (id, pageId, type, sortOrder, appWidgetId, widgetProvider, widgetLabel, colSpan, rowSpan, needsRebind) VALUES (20, 1, 'WIDGET', 0, 88, 'com.clock/Widget', 'Dot Clock', 4, 2, 0)"
+                )
+            }
+
+            override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        }
+        v2Helper.writableDatabase.close()
+        v2Helper.close()
+
+        // 2. Open with Room v3 + MIGRATION_2_3 and verify data + restore_journal read/write
+        val migratedDb = Room.databaseBuilder(context, WorkspaceDatabase::class.java, dbName)
+            .allowMainThreadQueries()
+            .addMigrations(WorkspaceDatabase.MIGRATION_2_3)
+            .build()
+        try {
+            val migratedRepo = RoomWorkspaceRepository(migratedDb)
+            val snap = migratedRepo.getSnapshot()
+            assertEquals(1, snap.pages.size)
+            val widget = snap.pages[0].items.single() as WorkspaceItemModel.WidgetItem
+            assertEquals(88, widget.appWidgetId)
+            assertEquals("Dot Clock", widget.label)
+            assertFalse(widget.needsRebind)
+            assertEquals(null, migratedRepo.getRestoreJournal())
+
+            migratedDb.workspaceDao().upsertRestoreJournal(
+                com.example.data.workspace.RestoreJournalEntity(
+                    phase = com.example.data.workspace.RestoreJournalPhase.ROOM_COMMITTED,
+                    previousWorkspaceJson = """{"pages":[]}""",
+                    previousPreferencesJson = "{}",
+                    targetPreferencesJson = "{}",
+                    previousWidgetIdsCsv = "88",
+                    createdAtEpochMs = 123456L
+                )
+            )
+            assertEquals("88", migratedRepo.getRestoreJournal()?.previousWidgetIdsCsv)
+            migratedRepo.clearRestoreJournal()
+            assertEquals(null, migratedRepo.getRestoreJournal())
         } finally {
             migratedDb.close()
             context.deleteDatabase(dbName)

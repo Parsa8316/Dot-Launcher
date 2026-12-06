@@ -19,15 +19,25 @@ import com.example.model.LauncherUiState
 import com.example.model.SwipeDownAction
 import com.example.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.launcherDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "dot_home_prefs"
 )
 
+/**
+ * Injectable abstraction over DataStore preferences used by [com.example.data.backup.LauncherBackupManager]
+ * for coordinated two-phase backup restoration, rollback, and deterministic failure-injection tests.
+ */
+interface PreferencesBackupStore {
+    suspend fun readCurrentPreferences(): LauncherPreferences
+    suspend fun applyRestoredPreferences(restored: LauncherPreferences, firstPageId: Long)
+}
+
 class LauncherPreferencesRepository(
     private val dataStore: DataStore<Preferences>
-) {
+) : PreferencesBackupStore {
     constructor(context: Context) : this(context.applicationContext.launcherDataStore)
 
     private object Keys {
@@ -204,7 +214,11 @@ class LauncherPreferencesRepository(
         dataStore.edit { it[Keys.ACTIVE_HOME_PAGE_ID] = pageId }
     }
 
-    suspend fun applyRestoredPreferences(restored: LauncherPreferences, firstPageId: Long) {
+    override suspend fun readCurrentPreferences(): LauncherPreferences {
+        return preferencesFlow.first()
+    }
+
+    override suspend fun applyRestoredPreferences(restored: LauncherPreferences, firstPageId: Long) {
         dataStore.edit { prefs ->
             prefs[Keys.THEME_MODE] = restored.themeMode.name
             prefs[Keys.ACCENT_PALETTE] = restored.accentPalette.name
@@ -222,12 +236,16 @@ class LauncherPreferencesRepository(
             prefs[Keys.ANIMATION_LEVEL] = restored.animationLevel.name
             prefs[Keys.AUTO_FOCUS_SEARCH] = restored.autoFocusSearch
             prefs[Keys.SWIPE_DOWN_ACTION] = restored.swipeDownAction.name
+            prefs[Keys.HOME_PINNED_COMPONENTS] = sanitizeList(
+                restored.homePinnedComponents,
+                LauncherUiState.MAX_HOME_PINNED_APPS
+            ).joinToString(",")
             prefs[Keys.DOCK_COMPONENTS] = sanitizeList(
                 restored.dockComponents,
                 LauncherUiState.MAX_DOCK_APPS
             ).joinToString(",")
             prefs[Keys.HIDDEN_PACKAGES] = restored.hiddenPackages.filter { it.isNotBlank() }.toSet()
-            prefs[Keys.HAS_INITIALIZED_DEFAULTS] = true
+            prefs[Keys.HAS_INITIALIZED_DEFAULTS] = restored.hasInitializedDefaults
             val pack = restored.selectedIconPackPackage?.trim().orEmpty()
             if (pack.isEmpty()) {
                 prefs.remove(Keys.SELECTED_ICON_PACK)
