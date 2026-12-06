@@ -113,7 +113,8 @@ fun AppDrawerScreen(
     onAppLongPress: (AppInfo) -> Unit,
     onOpenSettings: () -> Unit,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    notificationDotCounts: Map<String, Int> = emptyMap()
 ) {
     BackHandler(onBack = onBack)
 
@@ -472,7 +473,9 @@ fun AppDrawerScreen(
                                                 showLabel = prefs.showIconLabels,
                                                 onTap = { onAppTap(app) },
                                                 onLongPress = { onAppLongPress(app) },
-                                                testTagPrefix = "drawer_app"
+                                                testTagPrefix = "drawer_app",
+                                                iconPackKey = prefs.selectedIconPackPackage,
+                                                hasNotificationDot = (notificationDotCounts[app.packageName] ?: 0) > 0
                                             )
                                         }
                                     }
@@ -494,6 +497,8 @@ fun AppDrawerScreen(
                                                 isPinnedHome = app.componentKey in pinnedHomeSet,
                                                 isInDock = app.componentKey in dockSet,
                                                 monochromeIcons = prefs.monochromeIcons,
+                                                iconPackKey = prefs.selectedIconPackPackage,
+                                                hasNotificationDot = (notificationDotCounts[app.packageName] ?: 0) > 0,
                                                 getCachedIcon = getCachedIcon,
                                                 loadIcon = loadIcon,
                                                 onTap = { onAppTap(app) },
@@ -637,6 +642,8 @@ private fun DrawerAppListRow(
     isPinnedHome: Boolean,
     isInDock: Boolean,
     monochromeIcons: Boolean,
+    iconPackKey: String?,
+    hasNotificationDot: Boolean,
     getCachedIcon: (String) -> ImageBitmap?,
     loadIcon: suspend (AppInfo) -> ImageBitmap?,
     onTap: () -> Unit,
@@ -672,7 +679,9 @@ private fun DrawerAppListRow(
                 getCachedIcon = getCachedIcon,
                 loadIcon = loadIcon,
                 monochrome = monochromeIcons,
-                size = 44.dp
+                size = 44.dp,
+                iconPackKey = iconPackKey,
+                hasNotificationDot = hasNotificationDot
             )
             Text(
                 text = app.label,

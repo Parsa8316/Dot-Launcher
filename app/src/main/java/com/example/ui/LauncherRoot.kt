@@ -33,23 +33,43 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.workspace.WorkspaceItemModel
 import com.example.model.DrawerLayoutMode
 import com.example.model.LauncherScreen
 import com.example.model.LauncherUiState
 import com.example.ui.components.AppActionSheet
+import com.example.ui.components.FolderOverlayDialog
+import com.example.ui.components.IconPackPickerDialog
+import com.example.ui.components.PageManagerSheet
 import com.example.ui.components.resolveEffectiveAnimationMs
+import com.example.ui.components.toBadgeDp
 import com.example.ui.screens.AppDrawerScreen
 import com.example.ui.screens.HiddenAppsScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.WidgetPickerScreen
 import com.example.viewmodel.LauncherViewModel
+import com.example.widgets.WidgetHostBridge
+import com.example.widgets.WidgetProviderOption
 
 @Composable
 fun LauncherRoot(
     viewModel: LauncherViewModel,
-    onRequestDefaultLauncher: () -> Unit
+    onRequestDefaultLauncher: () -> Unit,
+    widgetHostBridge: WidgetHostBridge? = null,
+    onRequestAddWidget: (WidgetProviderOption) -> Unit = {},
+    onRequestRebindWidget: (WorkspaceItemModel.WidgetItem) -> Unit = {},
+    onRequestExportBackup: () -> Unit = {},
+    onRequestImportBackup: () -> Unit = {},
+    onOpenNotificationAccessSettings: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val workspace by viewModel.workspace.collectAsStateWithLifecycle()
+    val notificationDotCounts by viewModel.notificationDotCounts.collectAsStateWithLifecycle()
+    val openFolderId by viewModel.openFolderId.collectAsStateWithLifecycle()
+    val showPageManager by viewModel.showPageManagerSheet.collectAsStateWithLifecycle()
+    val showIconPackDialog by viewModel.showIconPackDialog.collectAsStateWithLifecycle()
+    val installedIconPacks by viewModel.installedIconPacks.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     var drawerAutoFocusOnce by remember { mutableStateOf(false) }
@@ -57,6 +77,11 @@ fun LauncherRoot(
     // Pre-resolve strings used inside callbacks
     val homeFullMsg = stringResource(R.string.action_home_full, LauncherUiState.MAX_HOME_PINNED_APPS)
     val dockFullMsg = stringResource(R.string.action_dock_full, LauncherUiState.MAX_DOCK_APPS)
+    val alreadyPlacedMsg = stringResource(R.string.action_already_placed)
+    val defaultFolderName = stringResource(R.string.folder_default_name)
+    val cannotDeleteLastPageMsg = stringResource(R.string.pages_cannot_delete_last)
+    val pagesLimitMsg = stringResource(R.string.pages_limit_reached)
+    val iconPackAppliedMsg = stringResource(R.string.settings_icon_pack_applied)
     val shortcutFailedMsg = stringResource(R.string.error_shortcut_failed)
     val appInfoFailedMsg = stringResource(R.string.error_app_info_failed)
     val uninstallFailedMsg = stringResource(R.string.error_uninstall_failed)
@@ -90,6 +115,9 @@ fun LauncherRoot(
             query = uiState.searchQuery,
             sectionLetter = uiState.selectedSectionLetter
         )
+    }
+    val appsByComponent = remember(uiState.allApps) {
+        uiState.allApps.associateBy { it.componentKey }
     }
 
     LaunchedEffect(uiState.snackbarMessage) {
@@ -134,6 +162,9 @@ fun LauncherRoot(
                         uiState = uiState,
                         homeApps = homeApps,
                         dockApps = dockApps,
+                        workspace = workspace,
+                        notificationDotCounts = notificationDotCounts,
+                        widgetHostBridge = widgetHostBridge,
                         getCachedIcon = viewModel::getCachedIcon,
                         loadIcon = viewModel::loadIcon,
                         onAppTap = { app ->
@@ -177,7 +208,32 @@ fun LauncherRoot(
                         onSetMonochromeIcons = viewModel::setMonochromeIcons,
                         onOpenWallpaperPicker = {
                             viewModel.openWallpaperPicker(wallpaperFailedMsg)
-                        }
+                        },
+                        onActivePageChanged = viewModel::selectActiveHomePage,
+                        onOpenPageManager = viewModel::openPageManager,
+                        onOpenWidgetPicker = viewModel::openWidgetPicker,
+                        onCreateEmptyFolder = { pageId ->
+                            viewModel.createFolderOnPage(
+                                pageId = pageId,
+                                name = defaultFolderName,
+                                componentKeys = emptyList(),
+                                fullMessage = homeFullMsg
+                            )
+                        },
+                        onFolderTap = viewModel::openFolder,
+                        onReorderWorkspacePageItems = viewModel::reorderWorkspacePageItems,
+                        onMoveWorkspaceItemByDelta = viewModel::moveWorkspaceItemByDelta,
+                        onMergeIntoFolder = { pageId, draggedId, targetId ->
+                            viewModel.mergeAppsIntoFolder(
+                                pageId = pageId,
+                                draggedItemId = draggedId,
+                                targetItemId = targetId,
+                                defaultFolderName = defaultFolderName
+                            )
+                        },
+                        onRemoveWorkspaceItem = viewModel::removeWorkspaceItem,
+                        onResizeWidget = viewModel::updateWidgetSpan,
+                        onRebindWidget = onRequestRebindWidget
                     )
                 }
 
@@ -186,6 +242,7 @@ fun LauncherRoot(
                         uiState = uiState,
                         filteredApps = filteredDrawerApps,
                         autoFocusNow = drawerAutoFocusOnce,
+                        notificationDotCounts = notificationDotCounts,
                         getCachedIcon = viewModel::getCachedIcon,
                         loadIcon = viewModel::loadIcon,
                         onSearchQueryChange = viewModel::updateSearchQuery,
@@ -214,14 +271,24 @@ fun LauncherRoot(
                 }
 
                 LauncherScreen.SETTINGS -> {
-                    // Collect telemetry strictly inside Settings so cache metrics never recompose Home/Drawer
                     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
+                    val notifAccessGranted by viewModel.notificationAccessGranted.collectAsStateWithLifecycle()
                     LaunchedEffect(Unit) {
                         viewModel.refreshTelemetry()
+                        viewModel.refreshNotificationAccessStatus()
+                    }
+                    val activePackLabel = remember(
+                        uiState.preferences.selectedIconPackPackage,
+                        installedIconPacks
+                    ) {
+                        val pkg = uiState.preferences.selectedIconPackPackage ?: return@remember null
+                        installedIconPacks.firstOrNull { it.packageName == pkg }?.label ?: pkg
                     }
                     SettingsScreen(
                         uiState = uiState,
                         telemetry = telemetry,
+                        activeIconPackLabel = activePackLabel,
+                        notificationAccessGranted = notifAccessGranted,
                         onBack = viewModel::navigateToHome,
                         onRequestDefaultLauncher = onRequestDefaultLauncher,
                         onOpenHomeSettings = {
@@ -234,6 +301,7 @@ fun LauncherRoot(
                         onOpenWallpaperPicker = {
                             viewModel.openWallpaperPicker(wallpaperFailedMsg)
                         },
+                        onOpenIconPackPicker = viewModel::openIconPackDialog,
                         onSetMonochromeIcons = viewModel::setMonochromeIcons,
                         onSetShowIconLabels = viewModel::setShowIconLabels,
                         onSetHomeColumns = viewModel::setHomeColumns,
@@ -246,6 +314,10 @@ fun LauncherRoot(
                         onSetAutoFocusSearch = viewModel::setAutoFocusSearch,
                         onSetSwipeDownAction = viewModel::setSwipeDownAction,
                         onSetAnimationLevel = viewModel::setAnimationLevel,
+                        onSetNotificationDotsEnabled = viewModel::setNotificationDotsEnabled,
+                        onOpenNotificationAccessSettings = onOpenNotificationAccessSettings,
+                        onExportBackup = onRequestExportBackup,
+                        onImportBackup = onRequestImportBackup,
                         onOpenHiddenApps = viewModel::openHiddenApps,
                         onResetSettings = {
                             viewModel.resetAllSettings(resetDoneMsg)
@@ -273,20 +345,139 @@ fun LauncherRoot(
                         onBack = viewModel::openSettings
                     )
                 }
+
+                LauncherScreen.WIDGET_PICKER -> {
+                    val providers by viewModel.installedWidgetProviders.collectAsStateWithLifecycle()
+                    WidgetPickerScreen(
+                        providers = providers,
+                        onSelectProvider = onRequestAddWidget,
+                        onBack = viewModel::navigateToHome
+                    )
+                }
             }
+        }
+
+        // Open Folder Dialog
+        val activeFolder = openFolderId?.let { workspace.findFolder(it) }
+        if (activeFolder != null) {
+            val memberApps = remember(activeFolder.appComponentKeys, appsByComponent) {
+                activeFolder.appComponentKeys.mapNotNull { appsByComponent[it] }
+            }
+            val placedOrDock = remember(workspace, uiState.preferences.dockComponents) {
+                workspace.allPlacedComponentKeys() + uiState.preferences.dockComponents
+            }
+            val addableApps = remember(uiState.allApps, placedOrDock, uiState.preferences.hiddenPackages) {
+                uiState.allApps.filter { app ->
+                    app.packageName !in uiState.preferences.hiddenPackages &&
+                        app.componentKey !in placedOrDock
+                }
+            }
+            FolderOverlayDialog(
+                folder = activeFolder,
+                memberApps = memberApps,
+                addableApps = addableApps,
+                pages = workspace.pages,
+                iconSizeDp = uiState.preferences.iconSize.toBadgeDp(),
+                monochromeIcons = uiState.preferences.monochromeIcons,
+                showLabels = uiState.preferences.showIconLabels,
+                iconPackKey = uiState.preferences.selectedIconPackPackage,
+                notificationDotCounts = notificationDotCounts,
+                getCachedIcon = viewModel::getCachedIcon,
+                loadIcon = viewModel::loadIcon,
+                onDismiss = viewModel::closeFolder,
+                onAppTap = { app ->
+                    viewModel.launchApp(app) { label ->
+                        context.getString(R.string.error_launch_failed, label)
+                    }
+                },
+                onRenameFolder = { newName -> viewModel.renameFolder(activeFolder.id, newName) },
+                onAddAppToFolder = { app ->
+                    viewModel.addAppToFolder(
+                        folderId = activeFolder.id,
+                        app = app,
+                        alreadyPlacedMessage = alreadyPlacedMsg,
+                        fullMessage = homeFullMsg
+                    )
+                },
+                onRemoveAppFromFolder = { key ->
+                    viewModel.removeAppFromFolder(activeFolder.id, key)
+                },
+                onMoveAppToPage = { key, pageId ->
+                    viewModel.moveAppFromFolderToPage(activeFolder.id, key, pageId, homeFullMsg)
+                },
+                onReorderFolderApp = { from, to ->
+                    viewModel.reorderFolderApps(activeFolder.id, from, to)
+                },
+                onDeleteFolder = { releaseApps ->
+                    viewModel.deleteFolder(activeFolder.id, releaseApps)
+                }
+            )
+        }
+
+        // Home Page Manager Sheet
+        if (showPageManager) {
+            PageManagerSheet(
+                pages = workspace.pages,
+                activePageId = viewModel.activePageId(),
+                onDismiss = viewModel::dismissPageManager,
+                onSelectPage = viewModel::selectActiveHomePage,
+                onCreatePage = { title -> viewModel.createHomePage(title, pagesLimitMsg) },
+                onRenamePage = viewModel::renameHomePage,
+                onDeletePage = { pageId -> viewModel.deleteHomePage(pageId, cannotDeleteLastPageMsg) },
+                onMovePageByDelta = viewModel::moveHomePageByDelta
+            )
+        }
+
+        // Icon Pack Picker Dialog
+        if (showIconPackDialog) {
+            IconPackPickerDialog(
+                installedPacks = installedIconPacks,
+                selectedPackage = uiState.preferences.selectedIconPackPackage,
+                onSelect = { pkg -> viewModel.selectIconPack(pkg, iconPackAppliedMsg) },
+                onDismiss = viewModel::dismissIconPackDialog
+            )
         }
 
         // App Long-Press Context Action Sheet
         val contextApp = uiState.activeContextMenuApp
         if (contextApp != null) {
-            val homeIdx = homeApps.indexOfFirst { it.componentKey == contextApp.componentKey }
+            val workspacePlacedKeys = remember(workspace) { workspace.allPlacedComponentKeys() }
+            val workspaceAppPlacement = remember(workspace, contextApp.componentKey) {
+                workspace.pages.firstNotNullOfOrNull { page ->
+                    val idx = page.items.indexOfFirst {
+                        it is WorkspaceItemModel.AppItem && it.componentKey == contextApp.componentKey
+                    }
+                    if (idx != -1) Triple(page, page.items[idx], idx) else null
+                }
+            }
+            val legacyHomeIdx = homeApps.indexOfFirst { it.componentKey == contextApp.componentKey }
             val dockIdx = dockApps.indexOfFirst { it.componentKey == contextApp.componentKey }
-            val isPinnedHome = homeIdx != -1
+            val isPinnedHome = if (workspace.isLoaded && workspace.pages.isNotEmpty()) {
+                contextApp.componentKey in workspacePlacedKeys
+            } else {
+                legacyHomeIdx != -1
+            }
             val isInDock = dockIdx != -1
 
-            val canMoveEarlier = (isPinnedHome && homeIdx > 0) || (isInDock && dockIdx > 0)
-            val canMoveLater = (isPinnedHome && homeIdx in 0 until homeApps.lastIndex) ||
-                (isInDock && dockIdx in 0 until dockApps.lastIndex)
+            val canMoveEarlier = when {
+                workspaceAppPlacement != null -> workspaceAppPlacement.third > 0
+                !workspace.isLoaded && legacyHomeIdx > 0 -> true
+                isInDock && dockIdx > 0 -> true
+                else -> false
+            }
+            val canMoveLater = when {
+                workspaceAppPlacement != null ->
+                    workspaceAppPlacement.third < workspaceAppPlacement.first.items.lastIndex
+                !workspace.isLoaded && legacyHomeIdx in 0 until homeApps.lastIndex -> true
+                isInDock && dockIdx in 0 until dockApps.lastIndex -> true
+                else -> false
+            }
+
+            val allFolders = remember(workspace) {
+                workspace.pages.flatMap { page ->
+                    page.items.filterIsInstance<WorkspaceItemModel.FolderItem>()
+                }
+            }
 
             AppActionSheet(
                 app = contextApp,
@@ -298,6 +489,10 @@ fun LauncherRoot(
                 getCachedIcon = viewModel::getCachedIcon,
                 loadIcon = viewModel::loadIcon,
                 monochromeIcons = uiState.preferences.monochromeIcons,
+                iconPackKey = uiState.preferences.selectedIconPackPackage,
+                availableFolders = allFolders,
+                availablePages = workspace.pages,
+                currentPageId = workspaceAppPlacement?.first?.id,
                 onDismiss = viewModel::dismissAppContextMenu,
                 onShortcutClick = { shortcut ->
                     viewModel.launchShortcut(shortcut, shortcutFailedMsg)
@@ -313,10 +508,16 @@ fun LauncherRoot(
                 onMoveEarlier = if (canMoveEarlier) {
                     {
                         viewModel.dismissAppContextMenu()
-                        if (isPinnedHome && homeIdx > 0) {
-                            viewModel.moveHomePinnedByDelta(contextApp.componentKey, -1)
-                        } else if (isInDock && dockIdx > 0) {
-                            viewModel.moveDockByDelta(contextApp.componentKey, -1)
+                        when {
+                            workspaceAppPlacement != null -> viewModel.moveWorkspaceItemByDelta(
+                                workspaceAppPlacement.first.id,
+                                workspaceAppPlacement.second.id,
+                                -1
+                            )
+                            !workspace.isLoaded && legacyHomeIdx > 0 ->
+                                viewModel.moveHomePinnedByDelta(contextApp.componentKey, -1)
+                            isInDock && dockIdx > 0 ->
+                                viewModel.moveDockByDelta(contextApp.componentKey, -1)
                         }
                     }
                 } else {
@@ -325,11 +526,58 @@ fun LauncherRoot(
                 onMoveLater = if (canMoveLater) {
                     {
                         viewModel.dismissAppContextMenu()
-                        if (isPinnedHome && homeIdx < homeApps.lastIndex) {
-                            viewModel.moveHomePinnedByDelta(contextApp.componentKey, 1)
-                        } else if (isInDock && dockIdx < dockApps.lastIndex) {
-                            viewModel.moveDockByDelta(contextApp.componentKey, 1)
+                        when {
+                            workspaceAppPlacement != null -> viewModel.moveWorkspaceItemByDelta(
+                                workspaceAppPlacement.first.id,
+                                workspaceAppPlacement.second.id,
+                                1
+                            )
+                            !workspace.isLoaded && legacyHomeIdx in 0 until homeApps.lastIndex ->
+                                viewModel.moveHomePinnedByDelta(contextApp.componentKey, 1)
+                            isInDock && dockIdx in 0 until dockApps.lastIndex ->
+                                viewModel.moveDockByDelta(contextApp.componentKey, 1)
                         }
+                    }
+                } else {
+                    null
+                },
+                onCreateFolderWithApp = if (workspace.isLoaded && workspace.pages.isNotEmpty()) {
+                    {
+                        val targetPage = workspaceAppPlacement?.first?.id ?: viewModel.activePageId()
+                        viewModel.dismissAppContextMenu()
+                        if (targetPage > 0L) {
+                            viewModel.createFolderOnPage(
+                                pageId = targetPage,
+                                name = defaultFolderName,
+                                componentKeys = listOf(contextApp.componentKey),
+                                fullMessage = homeFullMsg
+                            )
+                        }
+                    }
+                } else {
+                    null
+                },
+                onAddToFolder = if (allFolders.isNotEmpty()) {
+                    { folderId ->
+                        viewModel.dismissAppContextMenu()
+                        viewModel.addAppToFolder(
+                            folderId = folderId,
+                            app = contextApp,
+                            alreadyPlacedMessage = alreadyPlacedMsg,
+                            fullMessage = homeFullMsg
+                        )
+                    }
+                } else {
+                    null
+                },
+                onMoveToPage = if (workspaceAppPlacement != null && workspace.pages.size > 1) {
+                    { targetPageId ->
+                        viewModel.dismissAppContextMenu()
+                        viewModel.moveWorkspaceItemToPage(
+                            itemId = workspaceAppPlacement.second.id,
+                            targetPageId = targetPageId,
+                            fullMessage = homeFullMsg
+                        )
                     }
                 } else {
                     null

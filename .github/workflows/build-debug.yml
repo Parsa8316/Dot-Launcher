@@ -2,7 +2,7 @@ name: Build & Release Dot Launcher APK
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, 'feature/**' ]
     tags: [ 'v*' ]
   pull_request:
     branches: [ main, master ]
@@ -57,14 +57,14 @@ jobs:
           echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
           echo "Android project found in: $PROJECT_DIR"
 
-      - name: Run Unit & Robolectric Tests
+      - name: Run Clean Build, Unit & Robolectric Tests
         working-directory: ${{ steps.locate.outputs.project_dir }}
         run: |
           if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
-            ./gradlew :app:testDebugUnitTest --stacktrace
+            ./gradlew clean :app:testDebugUnitTest --stacktrace
           else
-            gradle :app:testDebugUnitTest --stacktrace
+            gradle clean :app:testDebugUnitTest --stacktrace
           fi
 
       - name: Run Android Lint

@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -51,6 +52,9 @@ class LauncherPreferencesRepository(
         val DOCK_COMPONENTS = stringPreferencesKey("dock_components_csv")
         val HIDDEN_PACKAGES = stringSetPreferencesKey("hidden_packages_set")
         val HAS_INITIALIZED_DEFAULTS = booleanPreferencesKey("has_initialized_defaults")
+        val SELECTED_ICON_PACK = stringPreferencesKey("selected_icon_pack_pkg")
+        val NOTIFICATION_DOTS_ENABLED = booleanPreferencesKey("notification_dots_enabled")
+        val ACTIVE_HOME_PAGE_ID = longPreferencesKey("active_home_page_id")
     }
 
     val preferencesFlow: Flow<LauncherPreferences> = dataStore.data.map { prefs ->
@@ -78,7 +82,10 @@ class LauncherPreferencesRepository(
             homePinnedComponents = homePinned,
             dockComponents = dockList,
             hiddenPackages = prefs[Keys.HIDDEN_PACKAGES] ?: emptySet(),
-            hasInitializedDefaults = prefs[Keys.HAS_INITIALIZED_DEFAULTS] ?: false
+            hasInitializedDefaults = prefs[Keys.HAS_INITIALIZED_DEFAULTS] ?: false,
+            selectedIconPackPackage = prefs[Keys.SELECTED_ICON_PACK]?.takeIf { it.isNotBlank() },
+            notificationDotsEnabled = prefs[Keys.NOTIFICATION_DOTS_ENABLED] ?: false,
+            activeHomePageId = prefs[Keys.ACTIVE_HOME_PAGE_ID] ?: -1L
         )
     }
 
@@ -176,6 +183,60 @@ class LauncherPreferencesRepository(
 
     suspend fun setSwipeDownAction(action: SwipeDownAction) {
         dataStore.edit { it[Keys.SWIPE_DOWN_ACTION] = action.name }
+    }
+
+    suspend fun setSelectedIconPack(packageName: String?) {
+        dataStore.edit { prefs ->
+            val cleaned = packageName?.trim().orEmpty()
+            if (cleaned.isEmpty()) {
+                prefs.remove(Keys.SELECTED_ICON_PACK)
+            } else {
+                prefs[Keys.SELECTED_ICON_PACK] = cleaned
+            }
+        }
+    }
+
+    suspend fun setNotificationDotsEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.NOTIFICATION_DOTS_ENABLED] = enabled }
+    }
+
+    suspend fun setActiveHomePageId(pageId: Long) {
+        dataStore.edit { it[Keys.ACTIVE_HOME_PAGE_ID] = pageId }
+    }
+
+    suspend fun applyRestoredPreferences(restored: LauncherPreferences, firstPageId: Long) {
+        dataStore.edit { prefs ->
+            prefs[Keys.THEME_MODE] = restored.themeMode.name
+            prefs[Keys.ACCENT_PALETTE] = restored.accentPalette.name
+            prefs[Keys.USE_DYNAMIC_COLOR] = restored.useDynamicColor
+            prefs[Keys.HOME_COLUMNS] = restored.homeColumns.coerceIn(3, 5)
+            prefs[Keys.DRAWER_COLUMNS] = restored.drawerColumns.coerceIn(3, 5)
+            prefs[Keys.DRAWER_LAYOUT] = restored.drawerLayout.name
+            prefs[Keys.ICON_SIZE] = restored.iconSize.name
+            prefs[Keys.SHOW_ICON_LABELS] = restored.showIconLabels
+            prefs[Keys.SHOW_CLOCK] = restored.showClock
+            prefs[Keys.SHOW_DATE] = restored.showDate
+            prefs[Keys.USE_24_HOUR_CLOCK] = restored.use24HourClock
+            prefs[Keys.SHOW_SYSTEM_WALLPAPER] = restored.showSystemWallpaper
+            prefs[Keys.MONOCHROME_ICONS] = restored.monochromeIcons
+            prefs[Keys.ANIMATION_LEVEL] = restored.animationLevel.name
+            prefs[Keys.AUTO_FOCUS_SEARCH] = restored.autoFocusSearch
+            prefs[Keys.SWIPE_DOWN_ACTION] = restored.swipeDownAction.name
+            prefs[Keys.DOCK_COMPONENTS] = sanitizeList(
+                restored.dockComponents,
+                LauncherUiState.MAX_DOCK_APPS
+            ).joinToString(",")
+            prefs[Keys.HIDDEN_PACKAGES] = restored.hiddenPackages.filter { it.isNotBlank() }.toSet()
+            prefs[Keys.HAS_INITIALIZED_DEFAULTS] = true
+            val pack = restored.selectedIconPackPackage?.trim().orEmpty()
+            if (pack.isEmpty()) {
+                prefs.remove(Keys.SELECTED_ICON_PACK)
+            } else {
+                prefs[Keys.SELECTED_ICON_PACK] = pack
+            }
+            prefs[Keys.NOTIFICATION_DOTS_ENABLED] = restored.notificationDotsEnabled
+            prefs[Keys.ACTIVE_HOME_PAGE_ID] = firstPageId
+        }
     }
 
     suspend fun resetAllPreferences() {

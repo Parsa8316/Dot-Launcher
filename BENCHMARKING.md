@@ -1,42 +1,63 @@
-# Dot Launcher 1.2 — Performance & Battery Benchmarking Guide
+# Dot Launcher 1.5 — Performance & Battery Benchmarking Guide
 
-This document separates **implemented optimizations**, **automated CI/JVM checks**, **reproducible physical-device benchmark procedures**, and **actual measured results**.
+This document separates **implemented optimizations**, **honest feature power/memory trade-offs**, **automated CI/JVM checks**, **reproducible physical-device benchmark procedures**, and **actual measured results**.
 
-> **Honesty & Measurement Policy:** Do **not** claim lower battery consumption than Nothing Launcher or stock Android launchers without running real side-by-side measurements on the same physical device under matched display brightness, refresh rate, wallpaper, and usage conditions.
-
----
-
-## 1. Implemented Optimizations (v1.2.0)
-
-- **Zero background services, zero wake locks, zero network permissions:** `INTERNET` and `ACCESS_NETWORK_STATE` are explicitly stripped in `AndroidManifest.xml`; no `Service`, `WorkManager`, or polling loops exist.
-- **Lifecycle-bound passive receivers:** `ACTION_TIME_TICK`, `ACTION_TIME_CHANGED`, `ACTION_TIMEZONE_CHANGED`, `ACTION_BATTERY_CHANGED`, and `LauncherApps.Callback` register in `onStart()` and unregister in `onStop()`, eliminating background wakeups while the launcher is not visible.
-- **Single-lock byte-budgeted icon LRU cache with global generation epoch (`AppIconCache`):** Backed by a pure-Kotlin access-ordered `LinkedHashMap<String, CachedIconEntry>` (default 8 MB budget), a per-package revision map, and a monotonically increasing global `cacheGeneration` all protected by a single internal lock. `getToken`, `getIfTokenMatches`, and `putIfTokenMatches` atomically validate both `packageRevision` and `cacheGeneration` via `IconCacheToken`. `clear()` atomically empties entries, resets byte accounting, and advances `cacheGeneration` (without resetting per-package revisions), while `invalidatePackage()` advances only the target package's revision and `trimToFraction()` / LRU eviction leave `cacheGeneration` unchanged.
-- **Deduplicated asynchronous icon loading (`AndroidAppRepository`):** Uses `ConcurrentHashMap<InFlightIconKey, Deferred<ImageBitmap?>>` keyed structurally by `(packageName, componentKey, packageRevision, cacheGeneration)` with `CoroutineStart.LAZY`, post-decode cancellation checks (`ensureActive()`), and two-argument `remove(key, deferred)` cleanup on `Dispatchers.IO`. Both `invalidatePackageIcon()` and `clearIconCache()` atomically advance cache state before cancelling only obsolete in-flight decodes (`packageRevision < newRevision` or `cacheGeneration < newGeneration`).
-- **Isolated telemetry state:** Icon cache metrics (`LauncherViewModel.telemetry`) are separated from `LauncherUiState` and refreshed only on demand in Settings, so icon decodes never trigger Home or App Drawer recompositions.
-- **Pure AMOLED `#000000` default dark surface & restrained animations:** Short transitions (165 ms base) honoring both the in-app `AnimationLevel` setting and Android's `ANIMATOR_DURATION_SCALE`, with zero infinite animations or real-time blur shaders.
-- **Memory trim callbacks:** `MainActivity.onTrimMemory` delegates to `LauncherViewModel.onTrimMemory(fraction)` and `AndroidAppRepository.trimIconCache(fraction)`. A zero-fraction (or negative) trim (`TRIM_MEMORY_COMPLETE` → `0f`) routes to `clearIconCache()`, atomically emptying entries, advancing the global `cacheGeneration`, and cancelling obsolete in-flight decodes so non-cooperative decoders cannot repopulate stale bitmaps after the trim. Positive-fraction trims (`0.5f` on `TRIM_MEMORY_BACKGROUND`, `TRIM_MEMORY_RUNNING_LOW`, or `TRIM_MEMORY_RUNNING_CRITICAL`) remain ordinary LRU capacity trims that do not advance `cacheGeneration` or cancel active decodes.
+> **Honesty & Measurement Policy:** Do **not** claim lower battery consumption than Nothing Launcher or stock Android launchers without running real side-by-side measurements on the same physical device under matched display brightness, refresh rate, wallpaper, widget set, notification access state, and usage conditions.
 
 ---
 
-## 2. Automated CI / JVM Verification (Not Device Benchmarks)
+## 1. Implemented Optimizations (v1.5.0)
 
-The following checks run in GitHub Actions / local JVM without a physical device (`:app:testDebugUnitTest`, `:app:lint`, `:app:assembleDebug`, and `:app:assembleRelease`):
-
-- Unit & cache concurrency tests (`LauncherUnitTests`, `AppIconCacheConcurrencyTest`): DataStore preferences/migrations, Unicode sorting/search, byte-budget LRU eviction, atomic `(packageRevision, cacheGeneration)` token validation, deterministic cache-clear generation rejection, and 8-thread cache stress invariants.
-- Robolectric integration & Compose UI tests (`AndroidAppRepositoryConcurrencyTest`, `LauncherComposeUiTest`, `ThemeAndLocalizationTest`): Deterministic `CoroutineStart.UNDISPATCHED` decode deduplication, deterministic `clearIconCache()` and zero-fraction `trimIconCache(0f)` vs in-flight decode race regressions, positive-fraction `trimIconCache(0.5f)` capacity-trim verification, package invalidation ordering, caller-cancellation propagation, non-fallback custom decoder seam verification, Dynamic Color API 35 vs API 30 fallback, English LTR, Persian (`values-fa`) RTL, and large font scaling.
-
-Automated JVM tests, Android Lint, and debug/unsigned-release builds validate software correctness and concurrency safety; they do **not** measure physical GPU frame times, real memory PSS, or battery drain.
+- **Zero network & zero storage permissions:** `INTERNET` and `ACCESS_NETWORK_STATE` remain explicitly stripped in `AndroidManifest.xml`; Backup & Restore uses Android's Storage Access Framework (`ACTION_CREATE_DOCUMENT` / `ACTION_OPEN_DOCUMENT`) with zero broad storage permissions. No `WorkManager` jobs, wake locks, or polling loops exist.
+- **Lifecycle-bound passive receivers & widget host:** `ACTION_TIME_TICK`, `ACTION_TIME_CHANGED`, `ACTION_TIMEZONE_CHANGED`, `ACTION_BATTERY_CHANGED`, `LauncherApps.Callback`, and `AppWidgetHost.startListening()` register in `MainActivity.onStart()` and detach/call `stopListening()` in `MainActivity.onStop()`, stopping UI/widget updates while the launcher is not visible.
+- **Lazy multi-page workspace (`HorizontalPager(beyondViewportPageCount = 0)`):** Only the currently visible Home page composes its item grid and `AppWidgetHostView` containers. Offscreen pages are not pre-composed or kept alive unnecessarily.
+- **Room-backed relational workspace (`WorkspaceDatabase`):** Home pages, apps, folders, and widget placements live in indexed SQLite tables queried reactively via `Flow` with atomic `withTransaction` mutations and explicit schema migration (`MIGRATION_1_2`).
+- **Single-lock byte-budgeted icon LRU cache with global generation epoch (`AppIconCache`):** Backed by an 8 MB access-ordered `LinkedHashMap`, per-package revision tracking, and a monotonic global `cacheGeneration` protected by a single lock. Switching or uninstalling an Icon Pack calls `clearIconCache()`, atomically emptying entries, advancing `cacheGeneration`, and cancelling stale in-flight decodes so old themed/default bitmaps can never overwrite the new icon set.
+- **Single active icon pack parsing (`IconPackManager`):** Only the currently selected icon pack's `appfilter.xml` is parsed and kept in memory as a lightweight component/package string map; drawables are decoded lazily on demand through `AppIconCache` and never preloaded in bulk.
+- **Isolated StateFlows (`LauncherViewModel`):** Workspace snapshots (`workspace`), telemetry (`telemetry`), icon packs (`installedIconPacks`), and notification dot counts (`notificationDotCounts`) are exposed separately from `LauncherUiState`, preventing unrelated Home/Drawer/Settings recompositions.
+- **Pure AMOLED `#000000` default dark surface & restrained animations:** Short transitions honoring both `AnimationLevel` and `ANIMATOR_DURATION_SCALE`, with zero infinite animations or real-time blur shaders.
+- **Memory trim callbacks:** `TRIM_MEMORY_COMPLETE` (`0f`) routes to `clearIconCache()`, advancing `cacheGeneration` and cancelling obsolete in-flight decodes, while partial memory trims (`0.5f`) perform bounded LRU eviction without resetting `cacheGeneration`.
 
 ---
 
-## 3. Reproducible Physical-Device Benchmark Procedures
+## 2. Honest Power & Memory Trade-Offs (v1.5.0)
+
+v1.5.0 adds two optional Android-integrated capabilities that change the baseline resource profile when a user enables them:
+
+1. **Optional Notification Dots (`DotNotificationListenerService`):**
+   - **Disabled by default** (`notificationDotsEnabled = false`) and requires explicit user opt-in in Android's **Notification access** system settings.
+   - **Not zero-overhead when granted:** Once Android binds a `NotificationListenerService`, the OS delivers active notification lifecycle callbacks (`onNotificationPosted` / `onNotificationRemoved`) to the app process even when the Home screen is in the background. Dot Launcher minimizes this cost by ignoring notification payloads completely (tracking only `packageName` + `key` counts in an in-memory `StateFlow`, performing zero disk I/O, and immediately clearing state if the user toggles dots off or revokes access), but users prioritizing strictly zero background service binding should leave Notification Access disabled.
+2. **Native Android App Widgets (`AppWidgetHost` / `AppWidgetHostView`):**
+   - `MainActivity` strictly scopes `AppWidgetHost.startListening()` to `onStart()` and `stopListening()` to `onStop()`, and `HorizontalPager(beyondViewportPageCount = 0)` avoids inflating offscreen widget views.
+   - However, **third-party widget providers control their own update schedules, remote views, and bitmap payloads**. Heavy widgets (live maps, high-frequency clocks, large image feeds) increase memory PSS and wakeup frequency independently of Dot Launcher's own code.
+
+---
+
+## 3. Automated CI / JVM Verification (Not Device Benchmarks)
+
+The following checks run in GitHub Actions / local JVM without a physical device (`clean`, `:app:testDebugUnitTest`, `:app:lint`, `:app:assembleDebug`, and `:app:assembleRelease`):
+
+- **Core & concurrency tests:** `LauncherUnitTests`, `AppIconCacheConcurrencyTest`, `AndroidAppRepositoryConcurrencyTest`, `LauncherComposeUiTest`, `ThemeAndLocalizationTest`.
+- **v1.5.0 Workspace, Widget, Icon Pack, Notification & Backup suites:**
+  - `WorkspaceDatabaseAndMigrationTest`: Room CRUD, multi-page creation/reordering/last-page deletion guard, folder lifecycle, duplicate prevention, uninstalled app cleanup, one-time idempotent legacy DataStore migration, and real SQLite `v1 -> v2` migration.
+  - `WidgetFlowControllerTest`: Bind-allowed, bind-confirmation-required, configure-activity flow, user cancel/deny/error `deleteAppWidgetId()` cleanup, and widget removal cleanup.
+  - `IconPackManagerTest`: Standard & malformed `appfilter.xml` parsing, component & package-level fallback, pack switching invalidating `AppIconCache` global `cacheGeneration`, and active pack uninstall fallback.
+  - `NotificationDotStoreTest`: Disabled-by-default invariants, duplicate-key idempotence, per-package counts, clear/disable reset, and metadata-only API surface.
+  - `LauncherBackupManagerTest`: Full backup/restore round-trip, oversized (> 2 MB) & corrupt JSON rejection without mutating state, missing app filtering, missing icon pack fallback to system default, and widget restoration strictly as unbound placeholders (`needsRebind = true`).
+  - `LauncherV15ComposeUiTest`: Multi-page Home workspace pager, folder overlay dialog, page manager single-page delete guard, widget picker, icon pack dialog, and Settings controls under Persian (`fa-ldrtl`) RTL and `1.5x` font scale.
+
+Automated JVM tests, Android Lint, and debug/unsigned-release builds validate software correctness, schema migrations, and concurrency safety; they do **not** measure physical GPU frame times, real memory PSS, real widget IPC latency, or battery drain.
+
+---
+
+## 4. Reproducible Physical-Device Benchmark Procedures
 
 ### Prerequisites
 - Physical Android device (Android 12–15 recommended) with USB Debugging or Wireless ADB.
-- Signed Release APK (`com.dotlauncher.app`, `versionName = 1.2.0`, R8 enabled) installed and set as default Home app.
-- For comparative battery tests, lock manual display brightness (e.g., 50%), fixed refresh rate, identical wallpaper (or document AMOLED black vs wallpaper mode), and unplugged battery state.
+- Signed Release APK (`com.dotlauncher.app`, `versionName = 1.5.0`, R8 enabled) installed and set as default Home app.
+- For comparative battery tests, lock manual display brightness (e.g., 50%), fixed refresh rate, identical wallpaper, matched widget set (or zero widgets for baseline), matched notification access state (off vs. on documented separately), and unplugged battery state.
 
-### 3.1 App Startup (Cold & Warm)
+### 4.1 App Startup (Cold & Warm)
 ```bash
 # Cold start (repeat 5 times, record median TotalTime & WaitTime)
 adb shell am force-stop com.dotlauncher.app
@@ -46,52 +67,40 @@ adb shell am start -W -n com.dotlauncher.app/com.example.MainActivity
 adb shell am start -W -n com.dotlauncher.app/com.example.MainActivity
 ```
 
-### 3.2 App Drawer Opening Time
+### 4.2 Multi-Page Swipe, Folder Open & App Drawer Latency
 ```bash
 adb shell dumpsys gfxinfo com.dotlauncher.app reset
-# Swipe up from Home to open App Drawer
-adb shell dumpsys gfxinfo com.dotlauncher.app
+# Swipe across 3 Home pages, open a folder, swipe up to App Drawer, perform 10 drawer flings
+adb shell dumpsys gfxinfo com.dotlauncher.app framestats
 ```
-For exact time-to-first-drawer-frame, record a short Perfetto trace via Android Studio Profiler during 5 consecutive swipe-up transitions.
+Record `Total frames rendered`, `Janky frames` (count and %), and `50th / 90th / 95th / 99th percentile` frame times (target `< 16.6 ms` at 60 Hz or `< 8.3 ms` at 120 Hz).
 
-### 3.3 Application Memory Usage
+### 4.3 Application & Icon Cache Memory Usage
 ```bash
-# Baseline on Home immediately after cold start
+# Baseline on Home immediately after cold start (default icons, no widgets)
 adb shell dumpsys meminfo com.dotlauncher.app
 
-# Open App Drawer, scroll through all installed apps, return Home, wait 10s
+# Apply an Icon Pack, place 2 widgets, scroll entire App Drawer, return Home, wait 10s
 adb shell dumpsys meminfo com.dotlauncher.app
 ```
-Record `TOTAL PSS`, `Native Heap`, `Dalvik Heap`, and `Graphics`.
+Compare `TOTAL PSS`, `Native Heap`, `Dalvik Heap`, `Graphics`, and **Settings → Architecture & Telemetry** (`Icons: <M> (<used> / 8.0 MB)`). Confirm cached bytes remain at or below `8.0 MB` and verify `AppWidgetHost` releases listening state when backgrounded.
 
-### 3.4 Icon Cache Memory Usage
-1. Scroll completely through the App Drawer so visible icons populate `AppIconCache` (`LinkedHashMap` with 8 MB byte budget).
-2. Open **Settings → Architecture & Telemetry** and record `Apps: <N> // Icons: <M> (<used> / 8.0 MB)`.
-3. Verify cached bytes stay at or below `8.0 MB` and cross-check with `adb shell dumpsys meminfo com.dotlauncher.app`.
-
-### 3.5 Idle CPU Activity & Zero Background Services
+### 4.4 Background Services & Idle CPU (Notification Dots Off vs. On)
 ```bash
-# Verify zero active services and zero held wake locks
+# Baseline (Notification Dots OFF): verify zero bound services and zero held wake locks
 adb shell dumpsys activity services com.dotlauncher.app
 adb shell dumpsys power | grep -i dotlauncher
 
 # Leave idle on Home for 5 minutes with no touches, then inspect CPU
 adb shell dumpsys cpuinfo | grep -i dotlauncher
 ```
-Also test 10 minutes screen-off to confirm `onStop()` detaches clock, battery, and `LauncherApps` listeners.
+Repeat with Notification Access granted + Notification Dots enabled to quantify the actual `NotificationListenerService` delta on the target device.
 
-### 3.6 Janky Frames & Scrolling Smoothness
-```bash
-adb shell dumpsys gfxinfo com.dotlauncher.app reset
-# Perform 10 continuous App Drawer flings + fast alphabet scroller drags
-adb shell dumpsys gfxinfo com.dotlauncher.app framestats
-```
-Record `Total frames rendered`, `Janky frames` (count and %), and `50th / 90th / 95th / 99th percentile` frame times (target `< 16.6 ms` at 60 Hz or `< 8.3 ms` at 120 Hz).
-
-### 3.7 Battery Consumption vs. Stock Launcher
-Run two matched 12–24 hour sessions on the same device starting from 100% charge:
+### 4.5 Battery Consumption vs. Stock Launcher
+Run matched 12–24 hour sessions on the same device starting from 100% charge:
 - **Session A:** Stock / default launcher (`<stock.launcher.package>`)
-- **Session B:** Dot Launcher 1.2 (note AMOLED black vs system wallpaper mode)
+- **Session B:** Dot Launcher 1.5.0 (Baseline: AMOLED black, 0 widgets, Notification Dots OFF)
+- **Session C (optional):** Dot Launcher 1.5.0 (With widgets + Icon Pack + Notification Dots ON)
 
 Before unplugging each session:
 ```bash
@@ -102,18 +111,18 @@ At the end of each session:
 adb shell dumpsys batterystats --charged com.dotlauncher.app
 adb shell dumpsys batterystats --charged <stock.launcher.package>
 ```
-Compare estimated power use (mAh), foreground vs CPU time, wakeup/alarm/job counts, and screen-on time.
+Compare estimated power use (mAh), foreground vs. background CPU time, wakeup/alarm/job counts, and screen-on time.
 
 ---
 
-## 4. Actual Measured Results
+## 5. Actual Measured Results
 
-| Metric | Device / Android Version | Dot Launcher 1.2.0 | Stock Launcher Baseline | Status |
-|---|---|---|---|---|
-| Cold / Warm Startup (`TotalTime`) | — | Not yet measured | Not yet measured | Pending physical device |
-| App Drawer Open (90th/95th ms) | — | Not yet measured | Not yet measured | Pending physical device |
-| Memory (`TOTAL PSS` idle / after scroll) | — | Not yet measured | Not yet measured | Pending physical device |
-| Icon Cache Telemetry (`<used> / 8.0 MB`) | — | Not yet measured | N/A | Pending physical device |
-| Idle CPU (5 min Home / 10 min screen-off) | — | Not yet measured | Not yet measured | Pending physical device |
-| Janky Frames (% across 10 drawer flings) | — | Not yet measured | Not yet measured | Pending physical device |
-| 12–24h Battery (`batterystats` mAh) | — | Not yet measured | Not yet measured | Pending physical device |
+| Metric | Device / Android Version | Dot Launcher 1.5.0 (Baseline) | Dot Launcher 1.5.0 (Widgets + Dots ON) | Stock Launcher Baseline | Status |
+|---|---|---|---|---|---|
+| Cold / Warm Startup (`TotalTime`) | — | Not yet measured | Not yet measured | Not yet measured | Pending physical device |
+| Multi-Page & Drawer Frame Times (90th/95th ms) | — | Not yet measured | Not yet measured | Not yet measured | Pending physical device |
+| Memory (`TOTAL PSS` idle / after scroll) | — | Not yet measured | Not yet measured | Not yet measured | Pending physical device |
+| Icon Cache Telemetry (`<used> / 8.0 MB`) | — | Not yet measured | Not yet measured | N/A | Pending physical device |
+| Idle CPU (5 min Home / 10 min screen-off) | — | Not yet measured | Not yet measured | Not yet measured | Pending physical device |
+| Janky Frames (% across 10 drawer flings) | — | Not yet measured | Not yet measured | Not yet measured | Pending physical device |
+| 12–24h Battery (`batterystats` mAh) | — | Not yet measured | Not yet measured | Not yet measured | Pending physical device |

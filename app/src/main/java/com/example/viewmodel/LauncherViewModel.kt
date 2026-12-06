@@ -9,6 +9,14 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.AndroidAppRepository
 import com.example.data.AppRepository
 import com.example.data.LauncherPreferencesRepository
+import com.example.data.backup.BackupRestoreResult
+import com.example.data.backup.LauncherBackupManager
+import com.example.data.iconpack.IconPackInfo
+import com.example.data.workspace.RoomWorkspaceRepository
+import com.example.data.workspace.WorkspaceDatabase
+import com.example.data.workspace.WorkspaceRepository
+import com.example.data.workspace.WorkspaceResult
+import com.example.data.workspace.WorkspaceSnapshot
 import com.example.model.AccentPalette
 import com.example.model.AnimationLevel
 import com.example.model.AppInfo
@@ -22,7 +30,14 @@ import com.example.model.LauncherTelemetry
 import com.example.model.LauncherUiState
 import com.example.model.SwipeDownAction
 import com.example.model.ThemeMode
+import com.example.notifications.NotificationAccessHelper
+import com.example.notifications.NotificationDotStore
+import com.example.widgets.AndroidWidgetHostBridge
+import com.example.widgets.PendingWidgetBindRequest
+import com.example.widgets.WidgetHostBridge
+import com.example.widgets.WidgetProviderOption
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,6 +45,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -37,6 +53,10 @@ import java.util.Locale
 class LauncherViewModel(
     private val appRepository: AppRepository,
     private val preferencesRepository: LauncherPreferencesRepository,
+    private val workspaceRepository: WorkspaceRepository? = null,
+    private val widgetHostBridge: WidgetHostBridge? = null,
+    private val notificationDotStore: NotificationDotStore = NotificationDotStore.shared,
+    private val notificationAccessChecker: () -> Boolean = { false },
     private val timeProvider: () -> Date = { Date() },
     private val packageRefreshDebounceMs: Long = DEFAULT_PACKAGE_REFRESH_DEBOUNCE_MS
 ) : ViewModel() {
@@ -57,15 +77,44 @@ class LauncherViewModel(
     )
     val telemetry: StateFlow<LauncherTelemetry> = _telemetry.asStateFlow()
 
+    // Separated persistent Room workspace state (multi-page Home, folders, widgets)
+    private val _workspace = MutableStateFlow(WorkspaceSnapshot())
+    val workspace: StateFlow<WorkspaceSnapshot> = _workspace.asStateFlow()
+
+    // Separated notification-dot state (strictly in-memory, metadata-only, disabled by default)
+    val notificationDotCounts: StateFlow<Map<String, Int>> = notificationDotStore.activeCounts
+
+    private val _notificationAccessGranted = MutableStateFlow(false)
+    val notificationAccessGranted: StateFlow<Boolean> = _notificationAccessGranted.asStateFlow()
+
+    private val _installedIconPacks = MutableStateFlow<List<IconPackInfo>>(emptyList())
+    val installedIconPacks: StateFlow<List<IconPackInfo>> = _installedIconPacks.asStateFlow()
+
+    private val _installedWidgetProviders = MutableStateFlow<List<WidgetProviderOption>>(emptyList())
+    val installedWidgetProviders: StateFlow<List<WidgetProviderOption>> =
+        _installedWidgetProviders.asStateFlow()
+
+    private val _openFolderId = MutableStateFlow<Long?>(null)
+    val openFolderId: StateFlow<Long?> = _openFolderId.asStateFlow()
+
+    private val _showPageManagerSheet = MutableStateFlow(false)
+    val showPageManagerSheet: StateFlow<Boolean> = _showPageManagerSheet.asStateFlow()
+
+    private val _showIconPackDialog = MutableStateFlow(false)
+    val showIconPackDialog: StateFlow<Boolean> = _showIconPackDialog.asStateFlow()
+
     private var unregisterPackageCallback: (() -> Unit)? = null
     private var loadAppsJob: Job? = null
     private var packageRefreshDebounceJob: Job? = null
     private var shortcutJob: Job? = null
     private var wasHiddenSinceLastVisible: Boolean = false
+    private var hasAttemptedLegacyMigration: Boolean = false
 
     init {
         observePreferences()
+        observeWorkspace()
         refreshInstalledApps(showLoadingIfEmpty = true)
+        refreshNotificationAccessStatus()
     }
 
     private fun observePreferences() {
@@ -74,7 +123,51 @@ class LauncherViewModel(
                 _uiState.update { state ->
                     if (state.preferences == prefs) state else state.copy(preferences = prefs)
                 }
+
+                // Sync active icon pack safely (fallback cleanly if pack was uninstalled)
+                val requestedPack = prefs.selectedIconPackPackage
+                if (requestedPack != null && !appRepository.isIconPackInstalled(requestedPack)) {
+                    appRepository.setSelectedIconPack(null)
+                    preferencesRepository.setSelectedIconPack(null)
+                } else {
+                    appRepository.setSelectedIconPack(requestedPack)
+                }
+
+                // Sync optional notification dots preference
+                notificationDotStore.setEnabled(prefs.notificationDotsEnabled)
+
                 maybeSeedInitialDefaults()
+                maybeMigrateLegacyWorkspace()
+            }
+        }
+    }
+
+    private fun observeWorkspace() {
+        val repo = workspaceRepository ?: return
+        viewModelScope.launch {
+            repo.workspace.collect { snapshot ->
+                _workspace.value = snapshot
+                val openId = _openFolderId.value
+                if (openId != null && snapshot.findFolder(openId) == null) {
+                    _openFolderId.value = null
+                }
+            }
+        }
+    }
+
+    private fun maybeMigrateLegacyWorkspace() {
+        val repo = workspaceRepository ?: return
+        val prefs = _uiState.value.preferences
+        if (hasAttemptedLegacyMigration || !prefs.hasInitializedDefaults) return
+        hasAttemptedLegacyMigration = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val firstPageId = repo.migrateLegacyHomeIfNeeded(
+                legacyHomeComponents = prefs.homePinnedComponents,
+                dockComponents = prefs.dockComponents,
+                defaultPageTitle = "Home"
+            )
+            if (prefs.activeHomePageId <= 0L && firstPageId > 0L) {
+                preferencesRepository.setActiveHomePageId(firstPageId)
             }
         }
     }
@@ -86,9 +179,14 @@ class LauncherViewModel(
      */
     fun onLauncherVisible() {
         if (unregisterPackageCallback == null) {
-            unregisterPackageCallback = appRepository.registerPackageChangeCallback {
-                schedulePackageRefresh()
-            }
+            unregisterPackageCallback = appRepository.registerPackageEventCallback(
+                onPackageRemoved = { removedPkg ->
+                    handlePackageUninstalled(removedPkg)
+                },
+                onPackagesChanged = {
+                    schedulePackageRefresh()
+                }
+            )
         }
         if (wasHiddenSinceLastVisible) {
             wasHiddenSinceLastVisible = false
@@ -108,14 +206,22 @@ class LauncherViewModel(
         unregisterPackageCallback = null
     }
 
+    private fun handlePackageUninstalled(packageName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val orphanedWidgetIds = workspaceRepository?.handlePackageRemoved(packageName).orEmpty()
+            orphanedWidgetIds.forEach { widgetId ->
+                widgetHostBridge?.deleteAppWidgetId(widgetId)
+            }
+            if (_uiState.value.preferences.selectedIconPackPackage == packageName) {
+                preferencesRepository.setSelectedIconPack(null)
+            }
+        }
+    }
+
     fun onTrimMemory(trimFraction: Float) {
         appRepository.trimIconCache(trimFraction)
     }
 
-    /**
-     * Debounces rapid bursts of package-change events (such as bulk Play Store updates)
-     * into a single app discovery refresh.
-     */
     fun schedulePackageRefresh() {
         packageRefreshDebounceJob?.cancel()
         packageRefreshDebounceJob = viewModelScope.launch {
@@ -158,12 +264,12 @@ class LauncherViewModel(
                     }
                 }
                 maybeSeedInitialDefaults()
+                maybeMigrateLegacyWorkspace()
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
                 val errorDetail = t.message?.trim().orEmpty().ifEmpty { DEFAULT_DISCOVERY_ERROR }
                 _uiState.update { state ->
-                    // Preserve last successfully loaded app list while exposing retryable error state
                     state.copy(
                         isLoadingApps = false,
                         appDiscoveryError = errorDetail
@@ -173,9 +279,6 @@ class LauncherViewModel(
         }
     }
 
-    /**
-     * Refreshes cache and app telemetry only on demand (e.g., when entering Settings).
-     */
     fun refreshTelemetry() {
         val updated = LauncherTelemetry(
             installedAppCount = _uiState.value.allApps.size,
@@ -188,13 +291,20 @@ class LauncherViewModel(
         }
     }
 
+    fun refreshNotificationAccessStatus() {
+        val granted = runCatching { notificationAccessChecker() }.getOrDefault(false)
+        _notificationAccessGranted.value = granted
+        if (!granted) {
+            notificationDotStore.clear()
+        }
+    }
+
     private fun maybeSeedInitialDefaults() {
         val state = _uiState.value
         if (state.isLoadingApps || state.allApps.isEmpty() || state.preferences.hasInitializedDefaults) {
             return
         }
 
-        // Seed dock and home screen ONLY from actually installed apps on the device
         val apps = state.allApps
         val dockSeed = pickPreferredApps(
             apps = apps,
@@ -210,10 +320,25 @@ class LauncherViewModel(
         )
 
         viewModelScope.launch {
+            val homeKeys = homeSeed.map { it.componentKey }
+            val dockList = dockSeed.map { it.componentKey }
             preferencesRepository.saveInitialDefaults(
-                homeComponents = homeSeed.map { it.componentKey },
-                dockComponents = dockSeed.map { it.componentKey }
+                homeComponents = homeKeys,
+                dockComponents = dockList
             )
+            workspaceRepository?.let { repo ->
+                hasAttemptedLegacyMigration = true
+                val firstPageId = withContext(Dispatchers.IO) {
+                    repo.migrateLegacyHomeIfNeeded(
+                        legacyHomeComponents = homeKeys,
+                        dockComponents = dockList,
+                        defaultPageTitle = "Home"
+                    )
+                }
+                if (firstPageId > 0L) {
+                    preferencesRepository.setActiveHomePageId(firstPageId)
+                }
+            }
         }
     }
 
@@ -273,6 +398,9 @@ class LauncherViewModel(
 
     // Navigation & Screen Transitions
     fun navigateToHome() {
+        _openFolderId.value = null
+        _showPageManagerSheet.value = false
+        _showIconPackDialog.value = false
         _uiState.update {
             it.copy(
                 currentScreen = LauncherScreen.HOME,
@@ -286,6 +414,8 @@ class LauncherViewModel(
     }
 
     fun openDrawer(focusSearch: Boolean = false) {
+        _openFolderId.value = null
+        _showPageManagerSheet.value = false
         _uiState.update {
             it.copy(
                 currentScreen = LauncherScreen.DRAWER,
@@ -299,6 +429,10 @@ class LauncherViewModel(
 
     fun openSettings() {
         refreshTelemetry()
+        refreshNotificationAccessStatus()
+        refreshIconPacks()
+        _openFolderId.value = null
+        _showPageManagerSheet.value = false
         _uiState.update {
             it.copy(
                 currentScreen = LauncherScreen.SETTINGS,
@@ -318,9 +452,34 @@ class LauncherViewModel(
         }
     }
 
+    fun openWidgetPicker() {
+        _openFolderId.value = null
+        _showPageManagerSheet.value = false
+        _uiState.update {
+            it.copy(
+                currentScreen = LauncherScreen.WIDGET_PICKER,
+                showHomeCustomizeSheet = false,
+                activeContextMenuApp = null
+            )
+        }
+        refreshWidgetProviders()
+    }
+
     fun handleBackNavigation(): Boolean {
         val state = _uiState.value
         return when {
+            _showIconPackDialog.value -> {
+                _showIconPackDialog.value = false
+                true
+            }
+            _showPageManagerSheet.value -> {
+                _showPageManagerSheet.value = false
+                true
+            }
+            _openFolderId.value != null -> {
+                _openFolderId.value = null
+                true
+            }
             state.activeContextMenuApp != null -> {
                 dismissAppContextMenu()
                 true
@@ -331,6 +490,10 @@ class LauncherViewModel(
             }
             state.isHomeEditMode -> {
                 setHomeEditMode(false)
+                true
+            }
+            state.currentScreen == LauncherScreen.WIDGET_PICKER -> {
+                navigateToHome()
                 true
             }
             state.currentScreen == LauncherScreen.HIDDEN_APPS -> {
@@ -363,7 +526,7 @@ class LauncherViewModel(
         _uiState.update { it.copy(selectedSectionLetter = letter) }
     }
 
-    // Icon loading (pure repository delegation — zero LauncherUiState mutations)
+    // Icon loading
     fun getCachedIcon(componentKey: String): ImageBitmap? = appRepository.getCachedIcon(componentKey)
 
     suspend fun loadIcon(app: AppInfo): ImageBitmap? = appRepository.loadAppIcon(app)
@@ -373,8 +536,11 @@ class LauncherViewModel(
         val result = appRepository.launchApp(app)
         if (result.isFailure) {
             showMessage(errorTemplate(app.label))
-        } else if (_uiState.value.currentScreen == LauncherScreen.DRAWER) {
-            _uiState.update { it.copy(searchQuery = "", selectedSectionLetter = null) }
+        } else {
+            _openFolderId.value = null
+            if (_uiState.value.currentScreen == LauncherScreen.DRAWER) {
+                _uiState.update { it.copy(searchQuery = "", selectedSectionLetter = null) }
+            }
         }
     }
 
@@ -466,7 +632,7 @@ class LauncherViewModel(
         }
     }
 
-    // Home Customization & Reordering
+    // Home Customization, Multi-Page Workspace & Folders
     fun openHomeCustomizeSheet() {
         _uiState.update { it.copy(showHomeCustomizeSheet = true) }
     }
@@ -484,7 +650,368 @@ class LauncherViewModel(
         }
     }
 
+    fun openPageManager() {
+        _uiState.update { it.copy(showHomeCustomizeSheet = false) }
+        _showPageManagerSheet.value = true
+    }
+
+    fun dismissPageManager() {
+        _showPageManagerSheet.value = false
+    }
+
+    fun openFolder(folderId: Long) {
+        _openFolderId.value = folderId
+    }
+
+    fun closeFolder() {
+        _openFolderId.value = null
+    }
+
+    fun activePageId(): Long {
+        val pages = _workspace.value.pages
+        if (pages.isEmpty()) return -1L
+        val prefId = _uiState.value.preferences.activeHomePageId
+        return pages.firstOrNull { it.id == prefId }?.id ?: pages.first().id
+    }
+
+    fun selectActiveHomePage(pageId: Long) {
+        if (_uiState.value.preferences.activeHomePageId == pageId) return
+        viewModelScope.launch {
+            preferencesRepository.setActiveHomePageId(pageId)
+        }
+    }
+
+    fun createHomePage(title: String, limitReachedMsg: String) {
+        val repo = workspaceRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val createdId = repo.createPage(title)
+            if (createdId == null) {
+                showMessage(limitReachedMsg)
+            } else {
+                preferencesRepository.setActiveHomePageId(createdId)
+            }
+        }
+    }
+
+    fun renameHomePage(pageId: Long, newTitle: String) {
+        val repo = workspaceRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.renamePage(pageId, newTitle)
+        }
+    }
+
+    fun deleteHomePage(pageId: Long, cannotDeleteLastMsg: String) {
+        val repo = workspaceRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            when (val res = repo.deletePage(pageId)) {
+                WorkspaceResult.CannotDeleteLastPage -> showMessage(cannotDeleteLastMsg)
+                is WorkspaceResult.WidgetRemoved -> {
+                    res.removedWidgetIds.forEach { widgetHostBridge?.deleteAppWidgetId(it) }
+                    val remainingFirst = repo.getSnapshot().pages.firstOrNull()?.id ?: -1L
+                    if (_uiState.value.preferences.activeHomePageId == pageId) {
+                        preferencesRepository.setActiveHomePageId(remainingFirst)
+                    }
+                }
+                else -> {
+                    val remainingFirst = repo.getSnapshot().pages.firstOrNull()?.id ?: -1L
+                    if (_uiState.value.preferences.activeHomePageId == pageId) {
+                        preferencesRepository.setActiveHomePageId(remainingFirst)
+                    }
+                }
+            }
+        }
+    }
+
+    fun moveHomePageByDelta(pageId: Long, delta: Int) {
+        val repo = workspaceRepository ?: return
+        val pages = _workspace.value.pages.map { it.id }
+        val idx = pages.indexOf(pageId)
+        if (idx == -1) return
+        val target = (idx + delta).coerceIn(0, pages.lastIndex)
+        if (target == idx) return
+        val mutable = pages.toMutableList()
+        val moved = mutable.removeAt(idx)
+        mutable.add(target, moved)
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.reorderPages(mutable)
+        }
+    }
+
+    fun reorderWorkspacePageItems(pageId: Long, fromIndex: Int, toIndex: Int) {
+        val repo = workspaceRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.reorderPageItems(pageId, fromIndex, toIndex)
+        }
+    }
+
+    fun moveWorkspaceItemByDelta(pageId: Long, itemId: Long, delta: Int) {
+        val page = _workspace.value.pages.firstOrNull { it.id == pageId } ?: return
+        val index = page.items.indexOfFirst { it.id == itemId }
+        if (index == -1) return
+        val target = (index + delta).coerceIn(0, page.items.lastIndex)
+        if (target != index) {
+            reorderWorkspacePageItems(pageId, index, target)
+        }
+    }
+
+    fun moveWorkspaceItemToPage(itemId: Long, targetPageId: Long, fullMessage: String) {
+        val repo = workspaceRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (repo.moveItemToPage(itemId, targetPageId) == WorkspaceResult.LimitReached) {
+                showMessage(fullMessage)
+            }
+        }
+    }
+
+    fun removeWorkspaceItem(itemId: Long) {
+        val repo = workspaceRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            when (val res = repo.removeItem(itemId)) {
+                is WorkspaceResult.WidgetRemoved -> {
+                    res.removedWidgetIds.forEach { widgetHostBridge?.deleteAppWidgetId(it) }
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    fun createFolderOnPage(
+        pageId: Long,
+        name: String,
+        componentKeys: List<String>,
+        fullMessage: String
+    ) {
+        val repo = workspaceRepository ?: return
+        val dockSet = _uiState.value.preferences.dockComponents.toSet()
+        viewModelScope.launch(Dispatchers.IO) {
+            val id = repo.createFolder(pageId, name, componentKeys, dockSet)
+            if (id == null) {
+                showMessage(fullMessage)
+            }
+        }
+    }
+
+    fun mergeAppsIntoFolder(
+        pageId: Long,
+        draggedItemId: Long,
+        targetItemId: Long,
+        defaultFolderName: String
+    ) {
+        val repo = workspaceRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.mergeAppsIntoFolder(pageId, draggedItemId, targetItemId, defaultFolderName)
+        }
+    }
+
+    fun renameFolder(folderId: Long, newName: String) {
+        val repo = workspaceRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.renameFolder(folderId, newName)
+        }
+    }
+
+    fun addAppToFolder(
+        folderId: Long,
+        app: AppInfo,
+        alreadyPlacedMessage: String,
+        fullMessage: String
+    ) {
+        val repo = workspaceRepository ?: return
+        val dockSet = _uiState.value.preferences.dockComponents.toSet()
+        viewModelScope.launch(Dispatchers.IO) {
+            when (repo.addAppToFolder(folderId, app.componentKey, dockSet)) {
+                WorkspaceResult.AlreadyPlaced -> showMessage(alreadyPlacedMessage)
+                WorkspaceResult.LimitReached -> showMessage(fullMessage)
+                else -> Unit
+            }
+        }
+    }
+
+    fun removeAppFromFolder(folderId: Long, componentKey: String) {
+        val repo = workspaceRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.removeAppFromFolder(folderId, componentKey)
+        }
+    }
+
+    fun moveAppFromFolderToPage(
+        folderId: Long,
+        componentKey: String,
+        targetPageId: Long,
+        fullMessage: String
+    ) {
+        val repo = workspaceRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (repo.moveAppFromFolderToPage(folderId, componentKey, targetPageId) ==
+                WorkspaceResult.LimitReached
+            ) {
+                showMessage(fullMessage)
+            }
+        }
+    }
+
+    fun reorderFolderApps(folderId: Long, fromIndex: Int, toIndex: Int) {
+        val repo = workspaceRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.reorderFolderApps(folderId, fromIndex, toIndex)
+        }
+    }
+
+    fun deleteFolder(folderId: Long, releaseAppsToPage: Boolean) {
+        val repo = workspaceRepository ?: return
+        _openFolderId.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.deleteFolder(folderId, releaseAppsToPage)
+        }
+    }
+
+    // Native App Widgets
+    fun refreshWidgetProviders() {
+        val bridge = widgetHostBridge ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            _installedWidgetProviders.value = bridge.discoverProviders()
+        }
+    }
+
+    fun persistBoundWidget(
+        request: PendingWidgetBindRequest,
+        successMessage: String,
+        errorMessage: String
+    ) {
+        val repo = workspaceRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val providerStr = request.provider.flattenToString()
+            val ok = if (request.rebindExistingItemId != null) {
+                repo.rebindWidget(
+                    itemId = request.rebindExistingItemId,
+                    newAppWidgetId = request.appWidgetId,
+                    providerComponent = providerStr,
+                    label = request.label
+                ) == WorkspaceResult.Success
+            } else {
+                val targetPage = if (request.targetPageId > 0L) {
+                    request.targetPageId
+                } else {
+                    repo.getSnapshot().pages.firstOrNull()?.id ?: -1L
+                }
+                repo.addWidget(
+                    pageId = targetPage,
+                    appWidgetId = request.appWidgetId,
+                    providerComponent = providerStr,
+                    label = request.label,
+                    colSpan = request.colSpan,
+                    rowSpan = request.rowSpan,
+                    needsRebind = false
+                ) != null
+            }
+            if (!ok) {
+                widgetHostBridge?.deleteAppWidgetId(request.appWidgetId)
+                showMessage(errorMessage)
+            } else {
+                navigateToHome()
+                showMessage(successMessage)
+            }
+        }
+    }
+
+    fun updateWidgetSpan(itemId: Long, colSpan: Int, rowSpan: Int) {
+        val repo = workspaceRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.updateWidgetSpan(itemId, colSpan, rowSpan)
+        }
+    }
+
+    // Icon Packs
+    fun refreshIconPacks() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _installedIconPacks.value = appRepository.discoverIconPacks()
+        }
+    }
+
+    fun openIconPackDialog() {
+        refreshIconPacks()
+        _showIconPackDialog.value = true
+    }
+
+    fun dismissIconPackDialog() {
+        _showIconPackDialog.value = false
+    }
+
+    fun selectIconPack(packageName: String?, appliedMessage: String) {
+        _showIconPackDialog.value = false
+        viewModelScope.launch {
+            appRepository.setSelectedIconPack(packageName)
+            preferencesRepository.setSelectedIconPack(packageName)
+            refreshTelemetry()
+            showMessage(appliedMessage)
+        }
+    }
+
+    // Notification Dots
+    fun setNotificationDotsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            notificationDotStore.setEnabled(enabled)
+            preferencesRepository.setNotificationDotsEnabled(enabled)
+        }
+    }
+
+    // Backup & Restore (SAF)
+    suspend fun buildBackupJson(appVersion: String = "1.5.0"): String {
+        val snapshot = workspaceRepository?.getSnapshot() ?: _workspace.value
+        return LauncherBackupManager.exportToJson(
+            preferences = _uiState.value.preferences,
+            workspace = snapshot,
+            appVersion = appVersion
+        )
+    }
+
+    suspend fun restoreFromBackupJson(rawJson: String): BackupRestoreResult {
+        val repo = workspaceRepository
+            ?: return BackupRestoreResult.Failure(
+                com.example.data.backup.BackupErrorType.IO_ERROR,
+                "Workspace storage is unavailable."
+            )
+        val installedKeys = _uiState.value.allApps.map { it.componentKey }.toSet()
+        return withContext(Dispatchers.IO) {
+            val result = LauncherBackupManager.restoreFromJson(
+                rawJson = rawJson,
+                installedComponentKeys = installedKeys,
+                isIconPackInstalled = { pkg -> appRepository.isIconPackInstalled(pkg) },
+                workspaceRepository = repo,
+                preferencesRepository = preferencesRepository
+            )
+            if (result is BackupRestoreResult.Success) {
+                result.previousWidgetIdsToRelease.forEach { oldId ->
+                    widgetHostBridge?.deleteAppWidgetId(oldId)
+                }
+                refreshTelemetry()
+            }
+            result
+        }
+    }
+
     fun togglePinToHome(app: AppInfo, fullMessage: String) {
+        val repo = workspaceRepository
+        if (repo != null) {
+            val key = app.componentKey
+            val placed = _workspace.value.allPlacedComponentKeys()
+            val dockSet = _uiState.value.preferences.dockComponents.toSet()
+            viewModelScope.launch(Dispatchers.IO) {
+                if (key in placed) {
+                    repo.removeAppByComponent(key)
+                } else {
+                    val targetPageId = activePageId().takeIf { it > 0L }
+                        ?: repo.getSnapshot().pages.firstOrNull()?.id
+                        ?: repo.migrateLegacyHomeIfNeeded(emptyList(), dockSet.toList(), "Home")
+                    when (repo.addAppToPage(targetPageId, key, dockSet)) {
+                        WorkspaceResult.LimitReached -> showMessage(fullMessage)
+                        else -> Unit
+                    }
+                }
+            }
+            return
+        }
+
         val current = _uiState.value.preferences.homePinnedComponents
         val key = app.componentKey
         viewModelScope.launch {
@@ -507,12 +1034,26 @@ class LauncherViewModel(
             } else if (current.size >= LauncherUiState.MAX_DOCK_APPS) {
                 showMessage(fullMessage)
             } else {
+                // Prevent duplicates between Home/Folders and global Dock
+                workspaceRepository?.let { repo ->
+                    withContext(Dispatchers.IO) {
+                        repo.removeAppByComponent(key)
+                    }
+                }
                 preferencesRepository.saveDockComponents(current + key)
             }
         }
     }
 
     fun reorderHomePinned(fromIndex: Int, toIndex: Int) {
+        val repo = workspaceRepository
+        if (repo != null) {
+            val pageId = activePageId()
+            if (pageId > 0L) {
+                reorderWorkspacePageItems(pageId, fromIndex, toIndex)
+                return
+            }
+        }
         val validKeys = resolveOrderedApps(
             _uiState.value.allApps,
             _uiState.value.preferences.homePinnedComponents
@@ -641,7 +1182,12 @@ class LauncherViewModel(
 
     fun resetAllSettings(doneMessage: String) {
         viewModelScope.launch {
+            appRepository.setSelectedIconPack(null)
+            notificationDotStore.setEnabled(false)
             preferencesRepository.resetAllPreferences()
+            _openFolderId.value = null
+            _showPageManagerSheet.value = false
+            _showIconPackDialog.value = false
             _uiState.update {
                 it.copy(
                     isHomeEditMode = false,
@@ -722,9 +1268,16 @@ class LauncherViewModel(
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             val appCtx = context.applicationContext
+            val workspaceDb = WorkspaceDatabase.getInstance(appCtx)
             return LauncherViewModel(
                 appRepository = AndroidAppRepository(appCtx),
-                preferencesRepository = LauncherPreferencesRepository(appCtx)
+                preferencesRepository = LauncherPreferencesRepository(appCtx),
+                workspaceRepository = RoomWorkspaceRepository(workspaceDb),
+                widgetHostBridge = AndroidWidgetHostBridge.getShared(appCtx),
+                notificationDotStore = NotificationDotStore.shared,
+                notificationAccessChecker = {
+                    NotificationAccessHelper.isNotificationAccessGranted(appCtx)
+                }
             ) as T
         }
     }

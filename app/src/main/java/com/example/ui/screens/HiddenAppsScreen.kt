@@ -144,6 +144,7 @@ fun HiddenAppsScreen(
                             app = app,
                             isHidden = true,
                             monochromeIcons = uiState.preferences.monochromeIcons,
+                            iconPackKey = uiState.preferences.selectedIconPackPackage,
                             getCachedIcon = getCachedIcon,
                             loadIcon = loadIcon,
                             onAction = { onUnhideApp(app) }
@@ -166,6 +167,7 @@ fun HiddenAppsScreen(
                             app = app,
                             isHidden = false,
                             monochromeIcons = uiState.preferences.monochromeIcons,
+                            iconPackKey = uiState.preferences.selectedIconPackPackage,
                             getCachedIcon = getCachedIcon,
                             loadIcon = loadIcon,
                             onAction = { onHideApp(app) }
@@ -182,6 +184,7 @@ private fun HiddenAppManageRow(
     app: AppInfo,
     isHidden: Boolean,
     monochromeIcons: Boolean,
+    iconPackKey: String?,
     getCachedIcon: (String) -> ImageBitmap?,
     loadIcon: suspend (AppInfo) -> ImageBitmap?,
     onAction: () -> Unit
@@ -206,7 +209,8 @@ private fun HiddenAppManageRow(
                 getCachedIcon = getCachedIcon,
                 loadIcon = loadIcon,
                 monochrome = monochromeIcons,
-                size = 42.dp
+                size = 42.dp,
+                iconPackKey = iconPackKey
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(

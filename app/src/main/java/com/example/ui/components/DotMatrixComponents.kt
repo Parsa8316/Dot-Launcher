@@ -29,8 +29,11 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
+import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Dock
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -73,6 +76,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.workspace.HomePageModel
+import com.example.data.workspace.WorkspaceItemModel
 import com.example.model.AppInfo
 import com.example.model.AppShortcutItem
 import com.example.model.IconSizeOption
@@ -162,9 +167,11 @@ fun DotAppIconBadge(
     loadIcon: suspend (AppInfo) -> ImageBitmap?,
     monochrome: Boolean,
     size: Dp,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    iconPackKey: String? = null,
+    hasNotificationDot: Boolean = false
 ) {
-    val iconStateKey = "${app.componentKey}#${app.iconRevision}"
+    val iconStateKey = "${app.componentKey}#${app.iconRevision}#${iconPackKey.orEmpty()}"
     var iconBitmap by remember(iconStateKey) {
         mutableStateOf(getCachedIcon(app.componentKey))
     }
@@ -219,6 +226,21 @@ fun DotAppIconBadge(
                 )
             }
         }
+
+        if (hasNotificationDot) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(2.dp)
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.background)
+                    .padding(1.5.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.secondary)
+                    .testTag("notif_dot_${app.packageName}")
+            )
+        }
     }
 }
 
@@ -237,7 +259,9 @@ fun LauncherAppTile(
     isEditMode: Boolean = false,
     isDragging: Boolean = false,
     onRemoveClick: (() -> Unit)? = null,
-    testTagPrefix: String = "app_tile"
+    testTagPrefix: String = "app_tile",
+    iconPackKey: String? = null,
+    hasNotificationDot: Boolean = false
 ) {
     val haptics = LocalHapticFeedback.current
     val borderColor = when {
@@ -282,7 +306,9 @@ fun LauncherAppTile(
                 getCachedIcon = getCachedIcon,
                 loadIcon = loadIcon,
                 monochrome = monochromeIcons,
-                size = iconSize
+                size = iconSize,
+                iconPackKey = iconPackKey,
+                hasNotificationDot = hasNotificationDot
             )
 
             if (showLabel) {
@@ -340,7 +366,14 @@ fun AppActionSheet(
     onMoveLater: (() -> Unit)?,
     onHideApp: () -> Unit,
     onAppInfo: () -> Unit,
-    onUninstall: () -> Unit
+    onUninstall: () -> Unit,
+    iconPackKey: String? = null,
+    availableFolders: List<WorkspaceItemModel.FolderItem> = emptyList(),
+    availablePages: List<HomePageModel> = emptyList(),
+    currentPageId: Long? = null,
+    onCreateFolderWithApp: (() -> Unit)? = null,
+    onAddToFolder: ((Long) -> Unit)? = null,
+    onMoveToPage: ((Long) -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -454,6 +487,42 @@ fun AppActionSheet(
                     testTag = "action_move_later",
                     onClick = onMoveLater
                 )
+            }
+
+            if (onCreateFolderWithApp != null && !isInDock) {
+                ActionSheetRow(
+                    label = stringResource(R.string.action_create_folder_with_app),
+                    icon = Icons.Outlined.CreateNewFolder,
+                    testTag = "action_create_folder_with_app",
+                    onClick = onCreateFolderWithApp
+                )
+            }
+
+            if (onAddToFolder != null && availableFolders.isNotEmpty() && !isInDock) {
+                availableFolders.take(4).forEach { folder ->
+                    if (app.componentKey !in folder.appComponentKeys) {
+                        ActionSheetRow(
+                            label = stringResource(R.string.action_add_to_folder, folder.name),
+                            icon = Icons.Outlined.FolderOpen,
+                            testTag = "action_add_to_folder_${folder.id}",
+                            onClick = { onAddToFolder(folder.id) }
+                        )
+                    }
+                }
+            }
+
+            if (onMoveToPage != null && availablePages.size > 1 && isPinnedToHome) {
+                availablePages
+                    .filter { it.id != currentPageId }
+                    .take(4)
+                    .forEach { targetPage ->
+                        ActionSheetRow(
+                            label = stringResource(R.string.action_move_to_page, targetPage.title),
+                            icon = Icons.AutoMirrored.Outlined.DriveFileMove,
+                            testTag = "action_move_to_page_${targetPage.id}",
+                            onClick = { onMoveToPage(targetPage.id) }
+                        )
+                    }
             }
 
             ActionSheetRow(

@@ -153,7 +153,7 @@
     <string name="settings_reset_done">Launcher settings reset</string>
 
     <string name="settings_telemetry_format">Apps: %1$d // Icons: %2$d (%3$s / %4$s)</string>
-    <string name="settings_telemetry_detail">v1.2.0 // Lifecycle-bound receivers // 0 BG services</string>
+    <string name="settings_telemetry_detail">v1.5.0 // Lifecycle-bound receivers // Optional NotificationListener</string>
 
     <!-- Hidden Apps Screen -->
     <string name="hidden_apps_title">Hidden Apps</string>
@@ -173,4 +173,97 @@
     <string name="error_wallpaper_failed">Unable to open Wallpaper Picker</string>
     <string name="error_notifications_failed">Swipe from top edge for notifications</string>
     <string name="notice_notification_fallback">Opening notification settings (Android 12+ restricts direct shade expansion)</string>
+
+    <!-- v1.5.0 Multi-Page Home & Folders -->
+    <string name="notification_listener_service_label">Dot Launcher Notification Dots</string>
+    <string name="home_default_page_title">Home</string>
+    <string name="home_page_indicator_cd">Switch to page %1$s</string>
+    <string name="folder_tile_cd">Folder %1$s with %2$d apps</string>
+    <string name="folder_default_name">Folder</string>
+    <string name="folder_name_label">Folder name</string>
+    <string name="folder_rename_save">Save name</string>
+    <string name="folder_rename_cd">Rename folder</string>
+    <string name="folder_manage_cd">Manage folder apps</string>
+    <string name="folder_close_cd">Close folder</string>
+    <string name="folder_add_app_title">Add app to folder</string>
+    <string name="folder_no_addable_apps">All available apps are already placed on Home or Dock.</string>
+    <string name="folder_empty_hint">This folder is empty. Tap Add App to organize apps inside.</string>
+    <string name="folder_move_app_to_home">Move app to Home page</string>
+    <string name="folder_remove_app_cd">Remove app from folder</string>
+    <string name="folder_add_app_button">Add App</string>
+    <string name="folder_delete">Delete Folder</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_close">Close</string>
+    <string name="action_create_folder_with_app">Create folder with app</string>
+    <string name="action_add_to_folder">Add to folder: %1$s</string>
+    <string name="action_move_to_page">Move to page: %1$s</string>
+    <string name="action_already_placed">App is already placed on Home or Dock</string>
+
+    <string name="pages_manager_title">Home Pages</string>
+    <string name="pages_item_count">%1$d items</string>
+    <string name="pages_rename_cd">Rename page</string>
+    <string name="pages_delete_cd">Delete page</string>
+    <string name="pages_new_placeholder">Page %1$d</string>
+    <string name="pages_add_button">Add</string>
+    <string name="pages_cannot_delete_last">At least one Home page is required</string>
+    <string name="pages_limit_reached">Maximum Home page limit reached</string>
+
+    <string name="customize_manage_pages">Manage Home Pages</string>
+    <string name="customize_add_widget">Add Widget</string>
+    <string name="customize_create_folder">Create Folder</string>
+    <string name="edit_mode_tap_app_to_group">Tap another app or folder to group</string>
+    <string name="edit_mode_tap_to_swap_or_group">Tap another slot to swap, or Group</string>
+    <string name="edit_mode_group_button">Group</string>
+
+    <!-- v1.5.0 Native App Widgets -->
+    <string name="widget_generic_label">Widget</string>
+    <string name="widget_shrink_width_cd">Decrease widget width</string>
+    <string name="widget_grow_width_cd">Increase widget width</string>
+    <string name="widget_remove_cd">Remove widget</string>
+    <string name="widget_needs_rebind_body">Restored from backup. Tap Rebind to grant Android widget permission.</string>
+    <string name="widget_provider_missing_body">Widget provider app is unavailable or uninstalled.</string>
+    <string name="widget_rebind_button">Rebind</string>
+    <string name="widget_remove_button">Remove</string>
+    <string name="widget_picker_title">Add Widget</string>
+    <string name="widget_picker_search_hint">Search widgets…</string>
+    <string name="widget_picker_empty">No compatible widgets found</string>
+    <string name="widget_picker_add_cd">Add widget to Home</string>
+    <string name="widget_battery_notice">Third-party widgets update on their own schedules and may use additional battery.</string>
+    <string name="widget_added_notice">Widget added to Home</string>
+    <string name="widget_add_failed">Unable to add widget</string>
+    <string name="widget_bind_denied">Widget permission was not granted</string>
+    <string name="widget_configure_failed">Widget configuration cancelled</string>
+
+    <!-- v1.5.0 Icon Packs -->
+    <string name="settings_icon_pack_title">Icon pack</string>
+    <string name="settings_icon_pack_dialog_title">Choose Icon Pack</string>
+    <string name="settings_icon_pack_default">System Default (Original Icons)</string>
+    <string name="settings_icon_pack_default_desc">Use each app’s original adaptive icon</string>
+    <string name="settings_icon_pack_none_installed">No compatible icon packs detected on this device.</string>
+    <string name="settings_icon_pack_applied">Icon pack updated</string>
+
+    <!-- v1.5.0 Optional Notification Dots -->
+    <string name="settings_section_notifications">Notification Dots</string>
+    <string name="settings_notif_dots_title">Show notification dots</string>
+    <string name="settings_notif_dots_subtitle">Disabled by default. Displays a dot on icons with active alerts.</string>
+    <string name="settings_notif_access_granted">Notification Access granted</string>
+    <string name="settings_notif_access_required">Notification Access not granted</string>
+    <string name="settings_notif_access_button">Open Notification Access Settings</string>
+    <string name="settings_notif_privacy_note">Privacy-only: reads active package names in memory without reading, storing, or logging notification text. Android binds the system listener while enabled.</string>
+    <string name="notification_access_open_failed">Unable to open Notification Access settings</string>
+
+    <!-- v1.5.0 Local Backup & Restore (SAF) -->
+    <string name="settings_section_backup">Backup &amp; Restore</string>
+    <string name="settings_backup_export_title">Export local backup</string>
+    <string name="settings_backup_export_subtitle">Save pages, folders, dock, theme, and widget metadata as JSON</string>
+    <string name="settings_backup_import_title">Restore from backup</string>
+    <string name="settings_backup_import_subtitle">Validate and apply a Dot Launcher JSON backup file</string>
+    <string name="backup_export_success">Backup saved</string>
+    <string name="backup_export_failed">Unable to save backup file</string>
+    <string name="backup_import_success">Restored %1$d Home page(s)</string>
+    <string name="backup_import_success_with_widgets">Restored %1$d page(s). Tap Rebind on %2$d widget placeholder(s).</string>
+    <string name="backup_import_too_large">Backup file exceeds the 2 MB safety limit</string>
+    <string name="backup_import_unsupported_version">Backup schema version is not supported</string>
+    <string name="backup_import_invalid">Invalid or corrupted backup file; existing layout kept</string>
+    <string name="backup_import_failed">Unable to read backup file</string>
 </resources>

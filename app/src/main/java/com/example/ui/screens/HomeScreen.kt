@@ -37,9 +37,12 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Wallpaper
+import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -77,6 +80,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.workspace.HomePageModel
+import com.example.data.workspace.WorkspaceItemModel
+import com.example.data.workspace.WorkspaceSnapshot
 import com.example.model.AppInfo
 import com.example.model.BatteryState
 import com.example.model.ClockState
@@ -88,8 +94,10 @@ import com.example.ui.components.DotPatternDivider
 import com.example.ui.components.DotSegmentedSelector
 import com.example.ui.components.DotToggleRow
 import com.example.ui.components.LauncherAppTile
+import com.example.ui.components.MultiPageHomeWorkspace
 import com.example.ui.components.launcherHomeGestures
 import com.example.ui.components.toBadgeDp
+import com.example.widgets.WidgetHostBridge
 import kotlin.math.roundToInt
 
 @Composable
@@ -119,13 +127,31 @@ fun HomeScreen(
     onSetShowWallpaper: (Boolean) -> Unit,
     onSetMonochromeIcons: (Boolean) -> Unit,
     onOpenWallpaperPicker: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    workspace: WorkspaceSnapshot = WorkspaceSnapshot(),
+    notificationDotCounts: Map<String, Int> = emptyMap(),
+    widgetHostBridge: WidgetHostBridge? = null,
+    onActivePageChanged: (Long) -> Unit = {},
+    onOpenPageManager: () -> Unit = {},
+    onOpenWidgetPicker: () -> Unit = {},
+    onCreateEmptyFolder: (Long) -> Unit = {},
+    onFolderTap: (Long) -> Unit = {},
+    onReorderWorkspacePageItems: (Long, Int, Int) -> Unit = { _, from, to -> onReorderHomeApps(from, to) },
+    onMoveWorkspaceItemByDelta: (Long, Long, Int) -> Unit = { _, _, _ -> },
+    onMergeIntoFolder: (Long, Long, Long) -> Unit = { _, _, _ -> },
+    onRemoveWorkspaceItem: (Long) -> Unit = {},
+    onResizeWidget: (Long, Int, Int) -> Unit = { _, _, _ -> },
+    onRebindWidget: (WorkspaceItemModel.WidgetItem) -> Unit = {}
 ) {
     val prefs = uiState.preferences
     val density = LocalDensity.current
     val swipeThresholdPx = with(density) { 64.dp.toPx() }
     val gridState = rememberLazyGridState()
     val iconSizeDp = prefs.iconSize.toBadgeDp()
+    val allAppsByComponent = remember(uiState.allApps) {
+        uiState.allApps.associateBy { it.componentKey }
+    }
+    val useMultiPageWorkspace = workspace.isLoaded && workspace.pages.isNotEmpty()
 
     val rootBackground = if (prefs.showSystemWallpaper) {
         MaterialTheme.colorScheme.background.copy(alpha = 0.28f)
@@ -208,25 +234,62 @@ fun HomeScreen(
                         }
                     }
 
-                    HomePinnedGrid(
-                        homeApps = homeApps,
-                        columns = prefs.homeColumns,
-                        iconSizeDp = iconSizeDp,
-                        showLabels = prefs.showIconLabels,
-                        monochromeIcons = prefs.monochromeIcons,
-                        isEditMode = uiState.isHomeEditMode,
-                        gridState = gridState,
-                        getCachedIcon = getCachedIcon,
-                        loadIcon = loadIcon,
-                        onAppTap = onAppTap,
-                        onAppLongPress = onAppLongPress,
-                        onReorder = onReorderHomeApps,
-                        onRemoveFromHome = onRemoveFromHome,
-                        onAddAppClick = onOpenDrawer,
-                        modifier = Modifier
-                            .weight(if (prefs.showClock) 0.58f else 1f)
-                            .fillMaxHeight()
-                    )
+                    if (useMultiPageWorkspace) {
+                        MultiPageHomeWorkspace(
+                            pages = workspace.pages,
+                            activePageId = prefs.activeHomePageId,
+                            allAppsByComponent = allAppsByComponent,
+                            columns = prefs.homeColumns,
+                            iconSizeDp = iconSizeDp,
+                            showLabels = prefs.showIconLabels,
+                            monochromeIcons = prefs.monochromeIcons,
+                            iconPackKey = prefs.selectedIconPackPackage,
+                            notificationDotCounts = notificationDotCounts,
+                            isEditMode = uiState.isHomeEditMode,
+                            widgetHostBridge = widgetHostBridge,
+                            getCachedIcon = getCachedIcon,
+                            loadIcon = loadIcon,
+                            onActivePageChanged = onActivePageChanged,
+                            onOpenPageManager = onOpenPageManager,
+                            onAppTap = onAppTap,
+                            onAppLongPress = onAppLongPress,
+                            onFolderTap = onFolderTap,
+                            onReorderPageItems = onReorderWorkspacePageItems,
+                            onMoveItemByDelta = onMoveWorkspaceItemByDelta,
+                            onMergeIntoFolder = onMergeIntoFolder,
+                            onRemoveWorkspaceItem = onRemoveWorkspaceItem,
+                            onResizeWidget = onResizeWidget,
+                            onRebindWidget = onRebindWidget,
+                            onAddAppClick = onOpenDrawer,
+                            onCreateEmptyFolder = onCreateEmptyFolder,
+                            onAddWidgetClick = onOpenWidgetPicker,
+                            modifier = Modifier
+                                .weight(if (prefs.showClock) 0.58f else 1f)
+                                .fillMaxHeight()
+                        )
+                    } else {
+                        HomePinnedGrid(
+                            homeApps = homeApps,
+                            columns = prefs.homeColumns,
+                            iconSizeDp = iconSizeDp,
+                            showLabels = prefs.showIconLabels,
+                            monochromeIcons = prefs.monochromeIcons,
+                            iconPackKey = prefs.selectedIconPackPackage,
+                            notificationDotCounts = notificationDotCounts,
+                            isEditMode = uiState.isHomeEditMode,
+                            gridState = gridState,
+                            getCachedIcon = getCachedIcon,
+                            loadIcon = loadIcon,
+                            onAppTap = onAppTap,
+                            onAppLongPress = onAppLongPress,
+                            onReorder = onReorderHomeApps,
+                            onRemoveFromHome = onRemoveFromHome,
+                            onAddAppClick = onOpenDrawer,
+                            modifier = Modifier
+                                .weight(if (prefs.showClock) 0.58f else 1f)
+                                .fillMaxHeight()
+                        )
+                    }
                 }
             } else {
                 if (prefs.showClock) {
@@ -243,25 +306,62 @@ fun HomeScreen(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                HomePinnedGrid(
-                    homeApps = homeApps,
-                    columns = prefs.homeColumns,
-                    iconSizeDp = iconSizeDp,
-                    showLabels = prefs.showIconLabels,
-                    monochromeIcons = prefs.monochromeIcons,
-                    isEditMode = uiState.isHomeEditMode,
-                    gridState = gridState,
-                    getCachedIcon = getCachedIcon,
-                    loadIcon = loadIcon,
-                    onAppTap = onAppTap,
-                    onAppLongPress = onAppLongPress,
-                    onReorder = onReorderHomeApps,
-                    onRemoveFromHome = onRemoveFromHome,
-                    onAddAppClick = onOpenDrawer,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                )
+                if (useMultiPageWorkspace) {
+                    MultiPageHomeWorkspace(
+                        pages = workspace.pages,
+                        activePageId = prefs.activeHomePageId,
+                        allAppsByComponent = allAppsByComponent,
+                        columns = prefs.homeColumns,
+                        iconSizeDp = iconSizeDp,
+                        showLabels = prefs.showIconLabels,
+                        monochromeIcons = prefs.monochromeIcons,
+                        iconPackKey = prefs.selectedIconPackPackage,
+                        notificationDotCounts = notificationDotCounts,
+                        isEditMode = uiState.isHomeEditMode,
+                        widgetHostBridge = widgetHostBridge,
+                        getCachedIcon = getCachedIcon,
+                        loadIcon = loadIcon,
+                        onActivePageChanged = onActivePageChanged,
+                        onOpenPageManager = onOpenPageManager,
+                        onAppTap = onAppTap,
+                        onAppLongPress = onAppLongPress,
+                        onFolderTap = onFolderTap,
+                        onReorderPageItems = onReorderWorkspacePageItems,
+                        onMoveItemByDelta = onMoveWorkspaceItemByDelta,
+                        onMergeIntoFolder = onMergeIntoFolder,
+                        onRemoveWorkspaceItem = onRemoveWorkspaceItem,
+                        onResizeWidget = onResizeWidget,
+                        onRebindWidget = onRebindWidget,
+                        onAddAppClick = onOpenDrawer,
+                        onCreateEmptyFolder = onCreateEmptyFolder,
+                        onAddWidgetClick = onOpenWidgetPicker,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    )
+                } else {
+                    HomePinnedGrid(
+                        homeApps = homeApps,
+                        columns = prefs.homeColumns,
+                        iconSizeDp = iconSizeDp,
+                        showLabels = prefs.showIconLabels,
+                        monochromeIcons = prefs.monochromeIcons,
+                        iconPackKey = prefs.selectedIconPackPackage,
+                        notificationDotCounts = notificationDotCounts,
+                        isEditMode = uiState.isHomeEditMode,
+                        gridState = gridState,
+                        getCachedIcon = getCachedIcon,
+                        loadIcon = loadIcon,
+                        onAppTap = onAppTap,
+                        onAppLongPress = onAppLongPress,
+                        onReorder = onReorderHomeApps,
+                        onRemoveFromHome = onRemoveFromHome,
+                        onAddAppClick = onOpenDrawer,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -270,6 +370,8 @@ fun HomeScreen(
             FavoritesDock(
                 dockApps = dockApps,
                 monochromeIcons = prefs.monochromeIcons,
+                iconPackKey = prefs.selectedIconPackPackage,
+                notificationDotCounts = notificationDotCounts,
                 getCachedIcon = getCachedIcon,
                 loadIcon = loadIcon,
                 onAppTap = onAppTap,
@@ -284,6 +386,15 @@ fun HomeScreen(
             prefs = prefs,
             onDismiss = onDismissCustomize,
             onRearrangeClick = { onSetEditMode(true) },
+            onManagePagesClick = onOpenPageManager,
+            onAddWidgetClick = onOpenWidgetPicker,
+            onCreateFolderClick = {
+                val pageId = workspace.pages.firstOrNull { it.id == prefs.activeHomePageId }?.id
+                    ?: workspace.pages.firstOrNull()?.id
+                    ?: -1L
+                onDismissCustomize()
+                if (pageId > 0L) onCreateEmptyFolder(pageId)
+            },
             onSelectColumns = onSetHomeColumns,
             onToggleClock = onSetShowClock,
             onToggleDate = onSetShowDate,
@@ -582,6 +693,8 @@ private fun HomePinnedGrid(
     iconSizeDp: Dp,
     showLabels: Boolean,
     monochromeIcons: Boolean,
+    iconPackKey: String?,
+    notificationDotCounts: Map<String, Int>,
     isEditMode: Boolean,
     gridState: LazyGridState,
     getCachedIcon: (String) -> ImageBitmap?,
@@ -742,7 +855,9 @@ private fun HomePinnedGrid(
                     }
                 },
                 onLongPress = { onAppLongPress(app) },
-                testTagPrefix = "home_app"
+                testTagPrefix = "home_app",
+                iconPackKey = iconPackKey,
+                hasNotificationDot = (notificationDotCounts[app.packageName] ?: 0) > 0
             )
         }
 
@@ -794,6 +909,8 @@ private fun HomePinnedGrid(
 private fun FavoritesDock(
     dockApps: List<AppInfo>,
     monochromeIcons: Boolean,
+    iconPackKey: String?,
+    notificationDotCounts: Map<String, Int>,
     getCachedIcon: (String) -> ImageBitmap?,
     loadIcon: suspend (AppInfo) -> ImageBitmap?,
     onAppTap: (AppInfo) -> Unit,
@@ -838,7 +955,9 @@ private fun FavoritesDock(
                         showLabel = false,
                         onTap = { onAppTap(app) },
                         onLongPress = { onAppLongPress(app) },
-                        testTagPrefix = "dock_app"
+                        testTagPrefix = "dock_app",
+                        iconPackKey = iconPackKey,
+                        hasNotificationDot = (notificationDotCounts[app.packageName] ?: 0) > 0
                     )
                 }
 
@@ -890,6 +1009,9 @@ private fun HomeCustomizeSheet(
     prefs: LauncherPreferences,
     onDismiss: () -> Unit,
     onRearrangeClick: () -> Unit,
+    onManagePagesClick: () -> Unit,
+    onAddWidgetClick: () -> Unit,
+    onCreateFolderClick: () -> Unit,
     onSelectColumns: (Int) -> Unit,
     onToggleClock: (Boolean) -> Unit,
     onToggleDate: (Boolean) -> Unit,
@@ -948,6 +1070,27 @@ private fun HomeCustomizeSheet(
                 accent = true,
                 testTag = "customize_rearrange_button",
                 onClick = onRearrangeClick
+            )
+
+            ActionSheetRow(
+                label = stringResource(R.string.customize_manage_pages),
+                icon = Icons.Outlined.Layers,
+                testTag = "customize_manage_pages_button",
+                onClick = onManagePagesClick
+            )
+
+            ActionSheetRow(
+                label = stringResource(R.string.customize_add_widget),
+                icon = Icons.Outlined.Widgets,
+                testTag = "customize_add_widget_button",
+                onClick = onAddWidgetClick
+            )
+
+            ActionSheetRow(
+                label = stringResource(R.string.customize_create_folder),
+                icon = Icons.Outlined.CreateNewFolder,
+                testTag = "customize_create_folder_button",
+                onClick = onCreateFolderClick
             )
 
             DotSegmentedSelector(

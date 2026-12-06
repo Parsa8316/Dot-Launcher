@@ -19,6 +19,9 @@ import android.provider.AlarmClock
 import android.provider.Settings
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import com.example.data.iconpack.AndroidIconPackManager
+import com.example.data.iconpack.IconPackInfo
+import com.example.data.iconpack.IconPackProvider
 import com.example.model.AppInfo
 import com.example.model.AppShortcutItem
 import com.example.model.LauncherTelemetry
@@ -61,6 +64,14 @@ interface AppRepository {
     fun openHomeSettings(): Result<Unit>
     fun isDefaultLauncher(): Boolean
     fun registerPackageChangeCallback(onPackagesChanged: () -> Unit): () -> Unit
+    fun registerPackageEventCallback(
+        onPackageRemoved: (String) -> Unit,
+        onPackagesChanged: () -> Unit
+    ): () -> Unit = registerPackageChangeCallback(onPackagesChanged)
+    fun setSelectedIconPack(packageName: String?) = Unit
+    fun getSelectedIconPack(): String? = null
+    fun discoverIconPacks(): List<IconPackInfo> = emptyList()
+    fun isIconPackInstalled(packageName: String): Boolean = false
     fun release()
 }
 
@@ -68,19 +79,21 @@ class AndroidAppRepository private constructor(
     context: Context,
     private val iconCache: AppIconCache,
     private val customIconDecoder: ((AppInfo) -> CachedIconEntry?)?,
+    private val iconPackProvider: IconPackProvider,
     @Suppress("UNUSED_PARAMETER") privateTag: Boolean
 ) : AppRepository {
 
     constructor(
         context: Context,
-        iconCache: AppIconCache = AppIconCache(LauncherTelemetry.DEFAULT_ICON_CACHE_BUDGET_BYTES)
-    ) : this(context, iconCache, null, false)
+        iconCache: AppIconCache = AppIconCache(LauncherTelemetry.DEFAULT_ICON_CACHE_BUDGET_BYTES),
+        iconPackProvider: IconPackProvider = AndroidIconPackManager(context)
+    ) : this(context, iconCache, null, iconPackProvider, false)
 
     internal constructor(
         context: Context,
         iconCache: AppIconCache,
         iconDecoder: (AppInfo) -> CachedIconEntry?
-    ) : this(context, iconCache, iconDecoder, true)
+    ) : this(context, iconCache, iconDecoder, AndroidIconPackManager(context), true)
 
     private val appContext = context.applicationContext
     private val packageManager: PackageManager = appContext.packageManager
@@ -103,6 +116,9 @@ class AndroidAppRepository private constructor(
     // Tracks lastUpdateTime per package so resuming from background catches updates that
     // occurred while LauncherApps.Callback was unregistered.
     private val lastSeenUpdateTimes = ConcurrentHashMap<String, Long>()
+
+    // Active third-party icon pack package (null = system default original app icons).
+    private val activeIconPackRef = AtomicReference<String?>(null)
 
     override suspend fun loadInstalledApps(): List<AppInfo> = withContext(Dispatchers.IO) {
         val selfPackage = appContext.packageName
@@ -319,6 +335,16 @@ class AndroidAppRepository private constructor(
     }
 
     private fun decodeIconEntry(app: AppInfo): CachedIconEntry? {
+        val activePack = activeIconPackRef.get()
+        if (!activePack.isNullOrBlank()) {
+            val packDrawable = runCatching {
+                iconPackProvider.loadIconDrawable(activePack, app.packageName, app.activityName)
+            }.getOrNull()
+            if (packDrawable != null) {
+                packDrawable.toScaledCachedEntry(MAX_ICON_PX)?.let { return it }
+            }
+        }
+
         val drawable = runCatching {
             val component = ComponentName(app.packageName, app.activityName)
             val activityInfo = launcherApps?.resolveActivity(
@@ -332,6 +358,24 @@ class AndroidAppRepository private constructor(
 
         return drawable.toScaledCachedEntry(MAX_ICON_PX)
     }
+
+    override fun setSelectedIconPack(packageName: String?) {
+        val normalized = packageName?.trim()?.takeIf { it.isNotEmpty() }
+        val previous = activeIconPackRef.getAndSet(normalized)
+        if (previous != normalized) {
+            iconPackProvider.invalidatePackCache()
+            // Atomically advance global cache generation and cancel obsolete in-flight decodes
+            clearIconCache()
+        }
+    }
+
+    override fun getSelectedIconPack(): String? = activeIconPackRef.get()
+
+    override fun discoverIconPacks(): List<IconPackInfo> =
+        iconPackProvider.discoverInstalledIconPacks()
+
+    override fun isIconPackInstalled(packageName: String): Boolean =
+        iconPackProvider.isIconPackInstalled(packageName)
 
     override fun cachedIconCount(): Int = iconCache.entryCount()
 
@@ -559,23 +603,54 @@ class AndroidAppRepository private constructor(
     }
 
     override fun registerPackageChangeCallback(onPackagesChanged: () -> Unit): () -> Unit {
+        return registerPackageEventCallback(
+            onPackageRemoved = {},
+            onPackagesChanged = onPackagesChanged
+        )
+    }
+
+    override fun registerPackageEventCallback(
+        onPackageRemoved: (String) -> Unit,
+        onPackagesChanged: () -> Unit
+    ): () -> Unit {
         val service = launcherApps ?: return {}
         val callback = object : LauncherApps.Callback() {
             override fun onPackageRemoved(packageName: String?, user: UserHandle?) {
                 if (packageName != null) {
                     lastSeenUpdateTimes.remove(packageName)
-                    invalidatePackageIcon(packageName)
+                    if (packageName == activeIconPackRef.get()) {
+                        activeIconPackRef.compareAndSet(packageName, null)
+                        iconPackProvider.invalidatePackCache(packageName)
+                        clearIconCache()
+                    } else {
+                        invalidatePackageIcon(packageName)
+                    }
+                    onPackageRemoved(packageName)
                 }
                 onPackagesChanged()
             }
 
             override fun onPackageAdded(packageName: String?, user: UserHandle?) {
-                if (packageName != null) invalidatePackageIcon(packageName)
+                if (packageName != null) {
+                    if (packageName == activeIconPackRef.get()) {
+                        iconPackProvider.invalidatePackCache(packageName)
+                        clearIconCache()
+                    } else {
+                        invalidatePackageIcon(packageName)
+                    }
+                }
                 onPackagesChanged()
             }
 
             override fun onPackageChanged(packageName: String?, user: UserHandle?) {
-                if (packageName != null) invalidatePackageIcon(packageName)
+                if (packageName != null) {
+                    if (packageName == activeIconPackRef.get()) {
+                        iconPackProvider.invalidatePackCache(packageName)
+                        clearIconCache()
+                    } else {
+                        invalidatePackageIcon(packageName)
+                    }
+                }
                 onPackagesChanged()
             }
 
@@ -584,7 +659,14 @@ class AndroidAppRepository private constructor(
                 user: UserHandle?,
                 replacing: Boolean
             ) {
-                packageNames?.forEach { invalidatePackageIcon(it) }
+                packageNames?.forEach { pkg ->
+                    if (pkg == activeIconPackRef.get()) {
+                        iconPackProvider.invalidatePackCache(pkg)
+                        clearIconCache()
+                    } else {
+                        invalidatePackageIcon(pkg)
+                    }
+                }
                 onPackagesChanged()
             }
 
@@ -593,7 +675,15 @@ class AndroidAppRepository private constructor(
                 user: UserHandle?,
                 replacing: Boolean
             ) {
-                packageNames?.forEach { invalidatePackageIcon(it) }
+                packageNames?.forEach { pkg ->
+                    if (pkg == activeIconPackRef.get()) {
+                        activeIconPackRef.compareAndSet(pkg, null)
+                        iconPackProvider.invalidatePackCache(pkg)
+                        clearIconCache()
+                    } else {
+                        invalidatePackageIcon(pkg)
+                    }
+                }
                 onPackagesChanged()
             }
         }

@@ -42,7 +42,8 @@ enum class LauncherScreen {
     HOME,
     DRAWER,
     SETTINGS,
-    HIDDEN_APPS
+    HIDDEN_APPS,
+    WIDGET_PICKER
 }
 
 @Immutable
@@ -118,7 +119,10 @@ data class LauncherPreferences(
     val homePinnedComponents: List<String> = emptyList(),
     val dockComponents: List<String> = emptyList(),
     val hiddenPackages: Set<String> = emptySet(),
-    val hasInitializedDefaults: Boolean = false
+    val hasInitializedDefaults: Boolean = false,
+    val selectedIconPackPackage: String? = null,
+    val notificationDotsEnabled: Boolean = false,
+    val activeHomePageId: Long = -1L
 )
 
 @Immutable

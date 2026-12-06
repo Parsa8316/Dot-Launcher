@@ -58,14 +58,27 @@ class ExampleRobolectricTest {
             mainActivityInfo.launchMode
         )
 
-        // Verify ultra-low-battery architecture: zero background services declared
+        // Verify ultra-low-battery architecture: only our optional, permission-gated
+        // DotNotificationListenerService (and Room's unused non-exported library service) may exist
         val declaredServices = packageInfo.services?.toList().orEmpty()
+        val allowedServiceNames = setOf(
+            "com.example.notifications.DotNotificationListenerService",
+            "androidx.room.MultiInstanceInvalidationService"
+        )
         assertTrue(
-            "Dot Launcher must not declare unnecessary background services",
-            declaredServices.isEmpty()
+            "Unexpected background services declared: ${declaredServices.map { it.name }}",
+            declaredServices.all { it.name in allowedServiceNames }
+        )
+        val notifService = declaredServices.firstOrNull {
+            it.name == "com.example.notifications.DotNotificationListenerService"
+        }
+        assertNotNull("DotNotificationListenerService must be declared", notifService)
+        assertEquals(
+            "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE",
+            notifService!!.permission
         )
 
-        // Verify required launcher permissions & zero network permission
+        // Verify required launcher permissions & zero network/storage/post-notification permissions
         val requestedPermissions = packageInfo.requestedPermissions?.toSet().orEmpty()
         assertTrue(
             "QUERY_ALL_PACKAGES is required for launcher app discovery on Android 11+",
@@ -78,6 +91,16 @@ class ExampleRobolectricTest {
         assertFalse(
             "INTERNET permission must remain stripped",
             "android.permission.INTERNET" in requestedPermissions
+        )
+        assertFalse(
+            "POST_NOTIFICATIONS is not used by NotificationListenerService",
+            "android.permission.POST_NOTIFICATIONS" in requestedPermissions
+        )
+        assertFalse(
+            "Storage permissions must not be requested (SAF is used for Backup/Restore)",
+            "android.permission.READ_EXTERNAL_STORAGE" in requestedPermissions ||
+                "android.permission.WRITE_EXTERNAL_STORAGE" in requestedPermissions ||
+                "android.permission.READ_MEDIA_IMAGES" in requestedPermissions
         )
     }
 }
