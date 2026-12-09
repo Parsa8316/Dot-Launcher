@@ -113,6 +113,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingWidgetBind = PendingWidgetBindRequest.fromBundle(
+            savedInstanceState?.getBundle(STATE_PENDING_WIDGET_BIND)
+        )
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
@@ -180,6 +183,13 @@ class MainActivity : ComponentActivity() {
         unregisterPassiveReceivers()
         viewModel.onLauncherHidden()
         super.onStop()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingWidgetBind?.let { pending ->
+            outState.putBundle(STATE_PENDING_WIDGET_BIND, pending.toBundle())
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -447,5 +457,6 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val REQUEST_CONFIGURE_APPWIDGET = 4107
+        private const val STATE_PENDING_WIDGET_BIND = "state_pending_widget_bind"
     }
 }

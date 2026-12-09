@@ -38,6 +38,36 @@ enum class SwipeDownAction {
     OFF
 }
 
+enum class HomeGestureAction {
+    NONE,
+    OPEN_APP_DRAWER,
+    QUICK_SEARCH,
+    OPEN_NOTIFICATIONS,
+    RETURN_HOME,
+    OPEN_SETTINGS,
+    OPEN_CUSTOMIZE,
+    OPEN_PAGE_MANAGER,
+    LAUNCH_APP
+}
+
+enum class HomeGestureSlot {
+    SWIPE_UP,
+    SWIPE_DOWN,
+    DOUBLE_TAP
+}
+
+fun SwipeDownAction.toHomeGestureAction(): HomeGestureAction = when (this) {
+    SwipeDownAction.QUICK_SEARCH -> HomeGestureAction.QUICK_SEARCH
+    SwipeDownAction.NOTIFICATIONS -> HomeGestureAction.OPEN_NOTIFICATIONS
+    SwipeDownAction.OFF -> HomeGestureAction.NONE
+}
+
+fun HomeGestureAction.toLegacySwipeDownAction(): SwipeDownAction = when (this) {
+    HomeGestureAction.QUICK_SEARCH -> SwipeDownAction.QUICK_SEARCH
+    HomeGestureAction.OPEN_NOTIFICATIONS -> SwipeDownAction.NOTIFICATIONS
+    else -> SwipeDownAction.OFF
+}
+
 enum class LauncherScreen {
     HOME,
     DRAWER,
@@ -54,7 +84,8 @@ data class AppInfo(
     val normalizedLabel: String,
     val sectionLetter: Char,
     val isSystemApp: Boolean = false,
-    val iconRevision: Int = 0
+    val iconRevision: Int = 0,
+    val normalizedPackageName: String = packageName.lowercase(java.util.Locale.ROOT)
 ) {
     /** Stable, unique Compose LazyGrid/LazyColumn key */
     val componentKey: String
@@ -116,6 +147,14 @@ data class LauncherPreferences(
     val animationLevel: AnimationLevel = AnimationLevel.STANDARD,
     val autoFocusSearch: Boolean = false,
     val swipeDownAction: SwipeDownAction = SwipeDownAction.QUICK_SEARCH,
+    val swipeUpAction: HomeGestureAction = HomeGestureAction.OPEN_APP_DRAWER,
+    val swipeDownGestureAction: HomeGestureAction = HomeGestureAction.QUICK_SEARCH,
+    val doubleTapAction: HomeGestureAction = HomeGestureAction.NONE,
+    val swipeUpAppComponent: String? = null,
+    val swipeDownAppComponent: String? = null,
+    val doubleTapAppComponent: String? = null,
+    val dockSlotCount: Int = LauncherUiState.DEFAULT_DOCK_SLOTS,
+    val favoriteDrawerComponents: List<String> = emptyList(),
     val homePinnedComponents: List<String> = emptyList(),
     val dockComponents: List<String> = emptyList(),
     val hiddenPackages: Set<String> = emptySet(),
@@ -147,6 +186,11 @@ data class LauncherUiState(
     companion object {
         const val MAX_HOME_PINNED_APPS = 16
         const val MAX_DOCK_APPS = 5
+        const val MIN_DOCK_SLOTS = 3
+        const val DEFAULT_DOCK_SLOTS = 5
+        const val MAX_CONFIGURABLE_DOCK_SLOTS = 6
+        const val MAX_DRAWER_FAVORITES = 12
         val SUPPORTED_COLUMNS = listOf(3, 4, 5)
+        val SUPPORTED_DOCK_SLOTS = listOf(3, 4, 5, 6)
     }
 }

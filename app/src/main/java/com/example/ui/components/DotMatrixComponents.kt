@@ -29,6 +29,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.outlined.Dock
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -69,8 +71,14 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -127,7 +135,8 @@ fun DotSectionHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp),
+            .padding(vertical = 8.dp)
+            .semantics { heading() },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -373,7 +382,9 @@ fun AppActionSheet(
     currentPageId: Long? = null,
     onCreateFolderWithApp: (() -> Unit)? = null,
     onAddToFolder: ((Long) -> Unit)? = null,
-    onMoveToPage: ((Long) -> Unit)? = null
+    onMoveToPage: ((Long) -> Unit)? = null,
+    isDrawerFavorite: Boolean = false,
+    onToggleDrawerFavorite: (() -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -413,7 +424,8 @@ fun AppActionSheet(
                     getCachedIcon = getCachedIcon,
                     loadIcon = loadIcon,
                     monochrome = monochromeIcons,
-                    size = 52.dp
+                    size = 52.dp,
+                    iconPackKey = iconPackKey
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -470,6 +482,22 @@ fun AppActionSheet(
                 testTag = "action_toggle_dock_pin",
                 onClick = onToggleDockPin
             )
+
+            if (onToggleDrawerFavorite != null) {
+                ActionSheetRow(
+                    label = stringResource(
+                        if (isDrawerFavorite) {
+                            R.string.action_remove_drawer_favorite
+                        } else {
+                            R.string.action_add_drawer_favorite
+                        }
+                    ),
+                    icon = if (isDrawerFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                    accent = isDrawerFavorite,
+                    testTag = "action_toggle_drawer_favorite",
+                    onClick = onToggleDrawerFavorite
+                )
+            }
 
             if (canMoveEarlier && onMoveEarlier != null) {
                 ActionSheetRow(
@@ -629,6 +657,11 @@ fun DotToggleRow(
         enabled = enabled,
         modifier = modifier
             .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .semantics(mergeDescendants = true) {
+                role = Role.Switch
+                toggleableState = ToggleableState(checked)
+            }
             .testTag(testTag),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -724,6 +757,7 @@ fun <T> DotSegmentedSelector(
                         modifier = Modifier
                             .weight(1f)
                             .minimumInteractiveComponentSize()
+                            .semantics { this.selected = isSelected }
                             .testTag("${testTagPrefix}_${value.toString().lowercase()}"),
                         shape = RoundedCornerShape(10.dp),
                         color = if (isSelected) {

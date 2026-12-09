@@ -153,7 +153,7 @@
     <string name="settings_reset_done">Launcher settings reset</string>
 
     <string name="settings_telemetry_format">Apps: %1$d // Icons: %2$d (%3$s / %4$s)</string>
-    <string name="settings_telemetry_detail">v1.5.2 // Lifecycle-bound receivers // Optional NotificationListener</string>
+    <string name="settings_telemetry_detail">v%1$s // Lifecycle-bound receivers // Optional NotificationListener</string>
 
     <!-- Hidden Apps Screen -->
     <string name="hidden_apps_title">Hidden Apps</string>
@@ -280,4 +280,43 @@
     <string name="recovery_blocked_preserved_note">Recovery journal preserved // No data was deleted.</string>
     <string name="recovery_retry_button">Retry Recovery</string>
     <string name="recovery_retrying_button">Retrying…</string>
+
+    <!-- v2.0.0 Gestures, Dock Customization, Drawer Favorites & Accessibility -->
+    <string name="settings_dock_slots_title">Favorites dock slots</string>
+    <string name="settings_dock_slots_subtitle">Number of pinned apps shown beside the App Drawer trigger</string>
+    <string name="customize_dock_slots_format">%1$d slots</string>
+
+    <string name="settings_gesture_swipe_up_title">Swipe up on Home</string>
+    <string name="settings_gesture_swipe_down_title">Swipe down on Home</string>
+    <string name="settings_gesture_double_tap_title">Double tap on empty Home</string>
+    <string name="settings_gesture_dialog_title">Choose Gesture Action</string>
+    <string name="settings_gesture_app_picker_title">Choose App to Launch</string>
+    <string name="settings_gesture_app_search_hint">Search apps…</string>
+    <string name="settings_gesture_change_app">Target app: %1$s</string>
+    <string name="settings_gesture_no_app_selected">No app selected — tap to choose</string>
+    <string name="settings_gesture_no_apps_available">No launchable apps available</string>
+    <string name="gesture_action_none">None</string>
+    <string name="gesture_action_open_drawer">Open App Drawer</string>
+    <string name="gesture_action_quick_search">Quick Search</string>
+    <string name="gesture_action_open_notifications">Notifications</string>
+    <string name="gesture_action_return_home">Return to first Home page</string>
+    <string name="gesture_action_open_settings">Open Launcher Settings</string>
+    <string name="gesture_action_open_customize">Customize Home</string>
+    <string name="gesture_action_open_page_manager">Manage Home Pages</string>
+    <string name="gesture_action_launch_app">Launch specific app</string>
+    <string name="gesture_action_launch_app_named">Launch %1$s</string>
+    <string name="error_gesture_app_missing">Assigned gesture app is not selected or no longer installed</string>
+
+    <string name="drawer_favorites_header">Favorites</string>
+    <string name="drawer_favorite_badge">Fav</string>
+    <string name="drawer_section_header_cd">Section %1$s</string>
+    <string name="drawer_empty_search_query">No apps match “%1$s”</string>
+    <string name="action_add_drawer_favorite">Add to Drawer Favorites</string>
+    <string name="action_remove_drawer_favorite">Remove from Drawer Favorites</string>
+    <string name="action_drawer_favorites_full">Drawer favorites full (%1$d/%1$d). Remove one first.</string>
+
+    <string name="dock_move_earlier_cd">Move %1$s earlier in dock</string>
+    <string name="dock_move_later_cd">Move %1$s later in dock</string>
+    <string name="dock_remove_cd">Remove %1$s from dock</string>
+    <string name="widget_cycle_height_cd">Widget size %1$d by %2$d; tap to change height</string>
 </resources>

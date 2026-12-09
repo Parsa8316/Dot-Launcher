@@ -24,4 +24,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "Dot Launcher"
 
-include(":app")
+include(":app", ":benchmark")

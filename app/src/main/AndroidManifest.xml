@@ -38,6 +38,12 @@
         <intent>
             <action android:name="org.adw.launcher.icons.ACTION_PICK_ICON" />
         </intent>
+        <intent>
+            <action android:name="com.anddoes.launcher.THEME" />
+        </intent>
+        <intent>
+            <action android:name="com.gau.go.launcherex.theme" />
+        </intent>
     </queries>
 
     <application
@@ -69,7 +75,7 @@
         <!-- Optional notification-dot listener (disabled by default; metadata-only, zero content storage) -->
         <service
             android:name=".notifications.DotNotificationListenerService"
-            android:exported="false"
+            android:exported="true"
             android:label="@string/notification_listener_service_label"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>

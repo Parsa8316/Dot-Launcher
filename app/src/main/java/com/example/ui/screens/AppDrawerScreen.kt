@@ -26,9 +26,11 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -82,6 +84,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -94,9 +97,22 @@ import com.example.model.LauncherUiState
 import com.example.ui.components.DotAppIconBadge
 import com.example.ui.components.DotIconButton
 import com.example.ui.components.DotPatternDivider
+import com.example.ui.components.DotSectionHeader
 import com.example.ui.components.LauncherAppTile
 import com.example.ui.components.toBadgeDp
 import kotlinx.coroutines.launch
+
+private sealed interface DrawerSectionEntry {
+    val itemKey: String
+
+    data class Header(val letter: Char) : DrawerSectionEntry {
+        override val itemKey: String = "sec_hdr_$letter"
+    }
+
+    data class AppRow(val app: AppInfo) : DrawerSectionEntry {
+        override val itemKey: String = app.componentKey
+    }
+}
 
 @Composable
 fun AppDrawerScreen(
@@ -114,9 +130,17 @@ fun AppDrawerScreen(
     onOpenSettings: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
-    notificationDotCounts: Map<String, Int> = emptyMap()
+    notificationDotCounts: Map<String, Int> = emptyMap(),
+    favoriteApps: List<AppInfo> = emptyList()
 ) {
-    BackHandler(onBack = onBack)
+    BackHandler {
+        if (uiState.searchQuery.isNotEmpty() || uiState.selectedSectionLetter != null) {
+            onSearchQueryChange("")
+            onSelectSectionLetter(null)
+        } else {
+            onBack()
+        }
+    }
 
     val prefs = uiState.preferences
     val gridState = rememberLazyGridState()
@@ -133,12 +157,39 @@ fun AppDrawerScreen(
         }
     }
 
-    val letterToIndex by remember(filteredApps) {
+    val showSectionHeaders = uiState.searchQuery.isBlank() &&
+        uiState.selectedSectionLetter == null &&
+        availableLetters.size > 1
+
+    val drawerEntries: List<DrawerSectionEntry> by remember(filteredApps, showSectionHeaders) {
+        derivedStateOf {
+            if (!showSectionHeaders) {
+                filteredApps.map<AppInfo, DrawerSectionEntry> { DrawerSectionEntry.AppRow(it) }
+            } else {
+                buildList<DrawerSectionEntry>(filteredApps.size + availableLetters.size) {
+                    var lastLetter: Char? = null
+                    filteredApps.forEach { app ->
+                        if (app.sectionLetter != lastLetter) {
+                            lastLetter = app.sectionLetter
+                            add(DrawerSectionEntry.Header(app.sectionLetter))
+                        }
+                        add(DrawerSectionEntry.AppRow(app))
+                    }
+                }
+            }
+        }
+    }
+
+    val letterToIndex by remember(drawerEntries) {
         derivedStateOf {
             val map = LinkedHashMap<Char, Int>()
-            filteredApps.forEachIndexed { index, app ->
-                if (app.sectionLetter !in map) {
-                    map[app.sectionLetter] = index
+            drawerEntries.forEachIndexed { index, entry ->
+                val letter = when (entry) {
+                    is DrawerSectionEntry.Header -> entry.letter
+                    is DrawerSectionEntry.AppRow -> entry.app.sectionLetter
+                }
+                if (letter !in map) {
+                    map[letter] = index
                 }
             }
             map
@@ -159,6 +210,9 @@ fun AppDrawerScreen(
     }
     val dockSet = remember(prefs.dockComponents) {
         prefs.dockComponents.toSet()
+    }
+    val favoriteSet = remember(prefs.favoriteDrawerComponents) {
+        prefs.favoriteDrawerComponents.toSet()
     }
 
     Box(
@@ -364,6 +418,46 @@ fun AppDrawerScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
             DotPatternDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            // User-managed Favorites strip (zero usage tracking, zero network)
+            if (favoriteApps.isNotEmpty() &&
+                uiState.searchQuery.isBlank() &&
+                uiState.selectedSectionLetter == null
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                        .testTag("drawer_favorites_section"),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    DotSectionHeader(title = stringResource(R.string.drawer_favorites_header))
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(vertical = 2.dp)
+                    ) {
+                        items(favoriteApps, key = { "fav_${it.componentKey}" }) { favApp ->
+                            LauncherAppTile(
+                                app = favApp,
+                                getCachedIcon = getCachedIcon,
+                                loadIcon = loadIcon,
+                                monochromeIcons = prefs.monochromeIcons,
+                                iconSize = 46.dp,
+                                showLabel = prefs.showIconLabels,
+                                onTap = { onAppTap(favApp) },
+                                onLongPress = { onAppLongPress(favApp) },
+                                testTagPrefix = "drawer_fav",
+                                iconPackKey = prefs.selectedIconPackPackage,
+                                hasNotificationDot = (notificationDotCounts[favApp.packageName] ?: 0) > 0,
+                                modifier = Modifier.width(72.dp)
+                            )
+                        }
+                    }
+                    DotPatternDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
+            }
+
             Spacer(modifier = Modifier.height(6.dp))
 
             // Main Drawer Body + Right-Edge Unicode Alphabet Fast Scroller
@@ -411,14 +505,16 @@ fun AppDrawerScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
+                            val trimmedQuery = uiState.searchQuery.trim()
                             Text(
-                                text = stringResource(
-                                    if (uiState.searchQuery.isNotBlank() || uiState.selectedSectionLetter != null) {
-                                        R.string.drawer_empty_search
-                                    } else {
-                                        R.string.drawer_empty_apps
-                                    }
-                                ),
+                                text = when {
+                                    trimmedQuery.isNotEmpty() ->
+                                        stringResource(R.string.drawer_empty_search_query, trimmedQuery)
+                                    uiState.selectedSectionLetter != null ->
+                                        stringResource(R.string.drawer_empty_search)
+                                    else ->
+                                        stringResource(R.string.drawer_empty_apps)
+                                },
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
@@ -430,7 +526,9 @@ fun AppDrawerScreen(
                                         onSelectSectionLetter(null)
                                     },
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                                    modifier = Modifier.testTag("drawer_reset_filters_button")
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("drawer_reset_filters_button")
                                 ) {
                                     Text(
                                         text = stringResource(R.string.drawer_reset_filters),
@@ -454,29 +552,43 @@ fun AppDrawerScreen(
                                         columns = GridCells.Fixed(prefs.drawerColumns),
                                         state = gridState,
                                         contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp),
-                                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         modifier = Modifier
                                             .fillMaxSize()
                                             .testTag("drawer_apps_grid")
                                     ) {
                                         items(
-                                            items = filteredApps,
-                                            key = { it.componentKey }
-                                        ) { app ->
-                                            LauncherAppTile(
-                                                app = app,
-                                                getCachedIcon = getCachedIcon,
-                                                loadIcon = loadIcon,
-                                                monochromeIcons = prefs.monochromeIcons,
-                                                iconSize = prefs.iconSize.toBadgeDp(),
-                                                showLabel = prefs.showIconLabels,
-                                                onTap = { onAppTap(app) },
-                                                onLongPress = { onAppLongPress(app) },
-                                                testTagPrefix = "drawer_app",
-                                                iconPackKey = prefs.selectedIconPackPackage,
-                                                hasNotificationDot = (notificationDotCounts[app.packageName] ?: 0) > 0
-                                            )
+                                            items = drawerEntries,
+                                            key = { it.itemKey },
+                                            span = { entry ->
+                                                when (entry) {
+                                                    is DrawerSectionEntry.Header -> GridItemSpan(maxLineSpan)
+                                                    is DrawerSectionEntry.AppRow -> GridItemSpan(1)
+                                                }
+                                            }
+                                        ) { entry ->
+                                            when (entry) {
+                                                is DrawerSectionEntry.Header -> {
+                                                    DrawerAlphabetHeader(letter = entry.letter)
+                                                }
+                                                is DrawerSectionEntry.AppRow -> {
+                                                    val app = entry.app
+                                                    LauncherAppTile(
+                                                        app = app,
+                                                        getCachedIcon = getCachedIcon,
+                                                        loadIcon = loadIcon,
+                                                        monochromeIcons = prefs.monochromeIcons,
+                                                        iconSize = prefs.iconSize.toBadgeDp(),
+                                                        showLabel = prefs.showIconLabels,
+                                                        onTap = { onAppTap(app) },
+                                                        onLongPress = { onAppLongPress(app) },
+                                                        testTagPrefix = "drawer_app",
+                                                        iconPackKey = prefs.selectedIconPackPackage,
+                                                        hasNotificationDot = (notificationDotCounts[app.packageName] ?: 0) > 0
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 } else {
@@ -489,21 +601,30 @@ fun AppDrawerScreen(
                                             .testTag("drawer_apps_list")
                                     ) {
                                         items(
-                                            items = filteredApps,
-                                            key = { it.componentKey }
-                                        ) { app ->
-                                            DrawerAppListRow(
-                                                app = app,
-                                                isPinnedHome = app.componentKey in pinnedHomeSet,
-                                                isInDock = app.componentKey in dockSet,
-                                                monochromeIcons = prefs.monochromeIcons,
-                                                iconPackKey = prefs.selectedIconPackPackage,
-                                                hasNotificationDot = (notificationDotCounts[app.packageName] ?: 0) > 0,
-                                                getCachedIcon = getCachedIcon,
-                                                loadIcon = loadIcon,
-                                                onTap = { onAppTap(app) },
-                                                onLongPress = { onAppLongPress(app) }
-                                            )
+                                            items = drawerEntries,
+                                            key = { it.itemKey }
+                                        ) { entry ->
+                                            when (entry) {
+                                                is DrawerSectionEntry.Header -> {
+                                                    DrawerAlphabetHeader(letter = entry.letter)
+                                                }
+                                                is DrawerSectionEntry.AppRow -> {
+                                                    val app = entry.app
+                                                    DrawerAppListRow(
+                                                        app = app,
+                                                        isPinnedHome = app.componentKey in pinnedHomeSet,
+                                                        isInDock = app.componentKey in dockSet,
+                                                        isFavorite = app.componentKey in favoriteSet,
+                                                        monochromeIcons = prefs.monochromeIcons,
+                                                        iconPackKey = prefs.selectedIconPackPackage,
+                                                        hasNotificationDot = (notificationDotCounts[app.packageName] ?: 0) > 0,
+                                                        getCachedIcon = getCachedIcon,
+                                                        loadIcon = loadIcon,
+                                                        onTap = { onAppTap(app) },
+                                                        onLongPress = { onAppLongPress(app) }
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -635,12 +756,47 @@ private fun DrawerErrorState(
     }
 }
 
+@Composable
+private fun DrawerAlphabetHeader(letter: Char) {
+    val sectionCd = stringResource(R.string.drawer_section_header_cd, letter.toString())
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 2.dp)
+            .semantics {
+                heading()
+                contentDescription = sectionCd
+            }
+            .testTag("drawer_section_header_$letter"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.secondary)
+        )
+        Text(
+            text = letter.toString(),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1
+        )
+        DotPatternDivider(
+            modifier = Modifier.weight(1f),
+            color = MaterialTheme.colorScheme.outlineVariant
+        )
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DrawerAppListRow(
     app: AppInfo,
     isPinnedHome: Boolean,
     isInDock: Boolean,
+    isFavorite: Boolean,
     monochromeIcons: Boolean,
     iconPackKey: String?,
     hasNotificationDot: Boolean,
@@ -691,6 +847,9 @@ private fun DrawerAppListRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+            if (isFavorite) {
+                DrawerBadgePill(text = stringResource(R.string.drawer_favorite_badge), accent = true)
+            }
             if (isPinnedHome) {
                 DrawerBadgePill(text = stringResource(R.string.drawer_pinned_badge))
             }

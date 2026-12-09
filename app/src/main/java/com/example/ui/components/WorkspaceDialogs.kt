@@ -22,8 +22,11 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -33,7 +36,9 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -57,8 +62,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -68,6 +76,7 @@ import com.example.data.iconpack.IconPackInfo
 import com.example.data.workspace.HomePageModel
 import com.example.data.workspace.WorkspaceItemModel
 import com.example.model.AppInfo
+import com.example.model.HomeGestureAction
 
 /**
  * Interactive Folder dialog: launch member apps, rename folder, add apps, reorder apps,
@@ -115,6 +124,7 @@ fun FolderOverlayDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -351,7 +361,7 @@ fun FolderOverlayDialog(
                                             IconButton(
                                                 onClick = { onReorderFolderApp(index, index - 1) },
                                                 modifier = Modifier
-                                                    .size(36.dp)
+                                                    .minimumInteractiveComponentSize()
                                                     .testTag("folder_app_up_${app.packageName}")
                                             ) {
                                                 Icon(
@@ -364,7 +374,7 @@ fun FolderOverlayDialog(
                                             IconButton(
                                                 onClick = { onReorderFolderApp(index, index + 1) },
                                                 modifier = Modifier
-                                                    .size(36.dp)
+                                                    .minimumInteractiveComponentSize()
                                                     .testTag("folder_app_down_${app.packageName}")
                                             ) {
                                                 Icon(
@@ -378,7 +388,7 @@ fun FolderOverlayDialog(
                                             IconButton(
                                                 onClick = { onMoveAppToPage(app.componentKey, targetPageId) },
                                                 modifier = Modifier
-                                                    .size(36.dp)
+                                                    .minimumInteractiveComponentSize()
                                                     .testTag("folder_app_move_out_${app.packageName}")
                                             ) {
                                                 Icon(
@@ -390,7 +400,7 @@ fun FolderOverlayDialog(
                                         IconButton(
                                             onClick = { onRemoveAppFromFolder(app.componentKey) },
                                             modifier = Modifier
-                                                .size(36.dp)
+                                                .minimumInteractiveComponentSize()
                                                 .testTag("folder_app_remove_${app.packageName}")
                                         ) {
                                             Icon(
@@ -593,7 +603,7 @@ fun PageManagerSheet(
                                         IconButton(
                                             onClick = { onMovePageByDelta(page.id, -1) },
                                             modifier = Modifier
-                                                .size(40.dp)
+                                                .minimumInteractiveComponentSize()
                                                 .testTag("page_move_up_${page.id}")
                                         ) {
                                             Icon(
@@ -606,7 +616,7 @@ fun PageManagerSheet(
                                         IconButton(
                                             onClick = { onMovePageByDelta(page.id, 1) },
                                             modifier = Modifier
-                                                .size(40.dp)
+                                                .minimumInteractiveComponentSize()
                                                 .testTag("page_move_down_${page.id}")
                                         ) {
                                             Icon(
@@ -621,7 +631,7 @@ fun PageManagerSheet(
                                             renameDraft = page.title
                                         },
                                         modifier = Modifier
-                                            .size(40.dp)
+                                            .minimumInteractiveComponentSize()
                                             .testTag("page_rename_btn_${page.id}")
                                     ) {
                                         Icon(
@@ -633,7 +643,7 @@ fun PageManagerSheet(
                                         onClick = { onDeletePage(page.id) },
                                         enabled = canDelete,
                                         modifier = Modifier
-                                            .size(40.dp)
+                                            .minimumInteractiveComponentSize()
                                             .testTag("page_delete_btn_${page.id}")
                                     ) {
                                         Icon(
@@ -653,6 +663,7 @@ fun PageManagerSheet(
                 }
             }
 
+            val defaultNewPageTitle = stringResource(R.string.pages_new_placeholder, pages.size + 1)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -663,7 +674,7 @@ fun PageManagerSheet(
                     onValueChange = { newPageName = it.take(32) },
                     singleLine = true,
                     placeholder = {
-                        Text(stringResource(R.string.pages_new_placeholder, pages.size + 1))
+                        Text(defaultNewPageTitle)
                     },
                     modifier = Modifier
                         .weight(1f)
@@ -672,7 +683,7 @@ fun PageManagerSheet(
                 Button(
                     onClick = {
                         val title = newPageName.trim()
-                            .ifEmpty { "Page ${pages.size + 1}" }
+                            .ifEmpty { defaultNewPageTitle }
                         onCreatePage(title)
                         newPageName = ""
                     },
@@ -834,4 +845,362 @@ private fun IconPackOptionRow(
             }
         }
     }
+}
+
+/**
+ * Dialog for picking a [HomeGestureAction] for Swipe Up, Swipe Down, or Double Tap on Home.
+ */
+@Composable
+fun GestureActionPickerDialog(
+    title: String,
+    selectedAction: HomeGestureAction,
+    onSelect: (HomeGestureAction) -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        GestureActionPickerContent(
+            title = title,
+            selectedAction = selectedAction,
+            onSelect = onSelect,
+            onDismiss = onDismiss
+        )
+    }
+}
+
+@Composable
+fun GestureActionPickerContent(
+    title: String,
+    selectedAction: HomeGestureAction,
+    onSelect: (HomeGestureAction) -> Unit,
+    onDismiss: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.TouchApp,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.secondary
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("gesture_action_dialog_close")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = stringResource(R.string.action_close),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp)
+                    .testTag("gesture_action_picker_dialog"),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(HomeGestureAction.entries, key = { it.name }) { action ->
+                    val isSelected = action == selectedAction
+                    Surface(
+                        onClick = { onSelect(action) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainer
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (isSelected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .semantics { selected = isSelected }
+                            .testTag("gesture_option_${action.name.lowercase()}")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = gestureActionLabel(action),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.secondary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Searchable dialog for choosing a target launchable app for [HomeGestureAction.LAUNCH_APP].
+ */
+@Composable
+fun GestureAppPickerDialog(
+    apps: List<AppInfo>,
+    selectedComponentKey: String?,
+    onSelectApp: (AppInfo) -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        GestureAppPickerContent(
+            apps = apps,
+            selectedComponentKey = selectedComponentKey,
+            onSelectApp = onSelectApp,
+            onDismiss = onDismiss
+        )
+    }
+}
+
+@Composable
+fun GestureAppPickerContent(
+    apps: List<AppInfo>,
+    selectedComponentKey: String?,
+    onSelectApp: (AppInfo) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var isSearching by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    val filteredApps = remember(apps, searchQuery) {
+        val trimmed = searchQuery.trim().lowercase()
+        if (trimmed.isEmpty()) {
+            apps
+        } else {
+            apps.filter {
+                it.normalizedLabel.contains(trimmed) || it.normalizedPackageName.contains(trimmed)
+            }
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("gesture_app_picker_dialog")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_gesture_app_picker_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = {
+                        isSearching = !isSearching
+                        if (!isSearching) searchQuery = ""
+                    },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("gesture_app_picker_search_toggle")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Search,
+                        contentDescription = stringResource(R.string.settings_gesture_app_search_hint),
+                        tint = if (isSearching) {
+                            MaterialTheme.colorScheme.secondary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("gesture_app_dialog_close")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = stringResource(R.string.action_close),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (isSearching) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.settings_gesture_app_search_hint),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it.take(48) },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    color = MaterialTheme.colorScheme.onSurface
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.secondary),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("gesture_app_picker_search")
+                            )
+                        }
+                    }
+                }
+            }
+            if (filteredApps.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.settings_gesture_no_apps_available),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 300.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(filteredApps, key = { it.componentKey }) { app ->
+                        val isSelected = app.componentKey == selectedComponentKey
+                        Surface(
+                            onClick = { onSelectApp(app) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainer
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSelected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .semantics { selected = isSelected }
+                                .testTag("gesture_app_option_${app.packageName}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = app.label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = app.packageName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Check,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.secondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun gestureActionLabel(action: HomeGestureAction): String = when (action) {
+    HomeGestureAction.NONE -> stringResource(R.string.gesture_action_none)
+    HomeGestureAction.OPEN_APP_DRAWER -> stringResource(R.string.gesture_action_open_drawer)
+    HomeGestureAction.QUICK_SEARCH -> stringResource(R.string.gesture_action_quick_search)
+    HomeGestureAction.OPEN_NOTIFICATIONS -> stringResource(R.string.gesture_action_open_notifications)
+    HomeGestureAction.RETURN_HOME -> stringResource(R.string.gesture_action_return_home)
+    HomeGestureAction.OPEN_SETTINGS -> stringResource(R.string.gesture_action_open_settings)
+    HomeGestureAction.OPEN_CUSTOMIZE -> stringResource(R.string.gesture_action_open_customize)
+    HomeGestureAction.OPEN_PAGE_MANAGER -> stringResource(R.string.gesture_action_open_page_manager)
+    HomeGestureAction.LAUNCH_APP -> stringResource(R.string.gesture_action_launch_app)
 }

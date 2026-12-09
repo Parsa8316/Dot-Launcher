@@ -14,11 +14,14 @@ import com.example.data.workspace.WorkspaceSnapshot
 import com.example.model.AccentPalette
 import com.example.model.AnimationLevel
 import com.example.model.DrawerLayoutMode
+import com.example.model.HomeGestureAction
 import com.example.model.IconSizeOption
 import com.example.model.LauncherPreferences
 import com.example.model.LauncherUiState
 import com.example.model.SwipeDownAction
 import com.example.model.ThemeMode
+import com.example.model.toHomeGestureAction
+import com.example.model.toLegacySwipeDownAction
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
@@ -86,7 +89,7 @@ object LauncherBackupManager {
     fun exportToJson(
         preferences: LauncherPreferences,
         workspace: WorkspaceSnapshot,
-        appVersion: String = "1.5.2",
+        appVersion: String = "2.0.0",
         exportedAtEpochMs: Long = System.currentTimeMillis()
     ): String {
         val root = JSONObject()
@@ -171,7 +174,7 @@ object LauncherBackupManager {
                 BackupErrorType.VALIDATION_FAILED,
                 "Invalid schemaVersion type."
             )
-        if (schemaVersion != BACKUP_SCHEMA_VERSION) {
+        if (schemaVersion !in MIN_SUPPORTED_BACKUP_SCHEMA_VERSION..BACKUP_SCHEMA_VERSION) {
             return BackupParseResult.Invalid(
                 BackupErrorType.UNSUPPORTED_SCHEMA_VERSION,
                 "Unsupported backup schema version: $schemaVersion."
@@ -352,7 +355,7 @@ object LauncherBackupManager {
         return BackupParseResult.Valid(
             LauncherBackupPayload(
                 schemaVersion = schemaVersion,
-                appVersion = readString(root, "appVersion") ?: "1.5.2",
+                appVersion = readString(root, "appVersion") ?: "2.0.0",
                 exportedAtEpochMs = readExactLong(root, "exportedAtEpochMs") ?: 0L,
                 preferences = preferences,
                 pages = parsedPages
@@ -486,8 +489,16 @@ object LauncherBackupManager {
 
         val requestedPack = parsed.preferences.selectedIconPackPackage
         val iconPackFallback = requestedPack != null && !isIconPackInstalled(requestedPack)
+        val filteredFavorites = parsed.preferences.favoriteDrawerComponents
+            .filter { it in installedComponentKeys }
+            .distinct()
+            .take(LauncherUiState.MAX_DRAWER_FAVORITES)
         val effectivePrefs = parsed.preferences.copy(
             dockComponents = filteredDock,
+            favoriteDrawerComponents = filteredFavorites,
+            swipeUpAppComponent = parsed.preferences.swipeUpAppComponent?.takeIf { it in installedComponentKeys },
+            swipeDownAppComponent = parsed.preferences.swipeDownAppComponent?.takeIf { it in installedComponentKeys },
+            doubleTapAppComponent = parsed.preferences.doubleTapAppComponent?.takeIf { it in installedComponentKeys },
             selectedIconPackPackage = if (iconPackFallback) null else requestedPack,
             hasInitializedDefaults = true
         )
@@ -1275,7 +1286,15 @@ object LauncherBackupManager {
             put("monochromeIcons", preferences.monochromeIcons)
             put("animationLevel", preferences.animationLevel.name)
             put("autoFocusSearch", preferences.autoFocusSearch)
-            put("swipeDownAction", preferences.swipeDownAction.name)
+            put("swipeDownAction", preferences.swipeDownGestureAction.toLegacySwipeDownAction().name)
+            put("swipeUpAction", preferences.swipeUpAction.name)
+            put("swipeDownGestureAction", preferences.swipeDownGestureAction.name)
+            put("doubleTapAction", preferences.doubleTapAction.name)
+            put("swipeUpAppComponent", preferences.swipeUpAppComponent ?: JSONObject.NULL)
+            put("swipeDownAppComponent", preferences.swipeDownAppComponent ?: JSONObject.NULL)
+            put("doubleTapAppComponent", preferences.doubleTapAppComponent ?: JSONObject.NULL)
+            put("dockSlotCount", preferences.dockSlotCount)
+            put("favoriteDrawerComponents", JSONArray(preferences.favoriteDrawerComponents))
             put("selectedIconPackPackage", preferences.selectedIconPackPackage ?: JSONObject.NULL)
             put("notificationDotsEnabled", preferences.notificationDotsEnabled)
             put("dockComponents", JSONArray(preferences.dockComponents))
@@ -1300,6 +1319,26 @@ object LauncherBackupManager {
         val animationLevel = parseEnum<AnimationLevel>(readString(obj, "animationLevel").orEmpty()) ?: return null
         val swipeDownAction = parseEnum<SwipeDownAction>(readString(obj, "swipeDownAction").orEmpty()) ?: return null
 
+        val swipeUpAction = if (obj.has("swipeUpAction") && !obj.isNull("swipeUpAction")) {
+            parseEnum<HomeGestureAction>(readString(obj, "swipeUpAction").orEmpty()) ?: return null
+        } else {
+            HomeGestureAction.OPEN_APP_DRAWER
+        }
+        val swipeDownGestureAction = if (obj.has("swipeDownGestureAction") && !obj.isNull("swipeDownGestureAction")) {
+            parseEnum<HomeGestureAction>(readString(obj, "swipeDownGestureAction").orEmpty()) ?: return null
+        } else {
+            swipeDownAction.toHomeGestureAction()
+        }
+        val doubleTapAction = if (obj.has("doubleTapAction") && !obj.isNull("doubleTapAction")) {
+            parseEnum<HomeGestureAction>(readString(obj, "doubleTapAction").orEmpty()) ?: return null
+        } else {
+            HomeGestureAction.NONE
+        }
+
+        val swipeUpApp = readOptionalComponentKey(obj, "swipeUpAppComponent") ?: return null
+        val swipeDownApp = readOptionalComponentKey(obj, "swipeDownAppComponent") ?: return null
+        val doubleTapApp = readOptionalComponentKey(obj, "doubleTapAppComponent") ?: return null
+
         val homeColumns = readExactInt(obj, "homeColumns") ?: return null
         val drawerColumns = readExactInt(obj, "drawerColumns") ?: return null
         if (homeColumns !in 3..5 || drawerColumns !in 3..5) return null
@@ -1311,12 +1350,39 @@ object LauncherBackupManager {
         } else {
             JSONArray()
         }
-        if (dockArray.length() > LauncherUiState.MAX_DOCK_APPS) return null
+        if (dockArray.length() > LauncherUiState.MAX_CONFIGURABLE_DOCK_SLOTS) return null
         val dockComponents = mutableListOf<String>()
         for (i in 0 until dockArray.length()) {
             val comp = (dockArray.opt(i) as? String)?.trim().orEmpty()
             if (!isValidComponentKey(comp)) return null
             dockComponents += comp
+        }
+
+        val dockSlotCount = if (obj.has("dockSlotCount") && !obj.isNull("dockSlotCount")) {
+            val parsedSlots = readExactInt(obj, "dockSlotCount") ?: return null
+            if (parsedSlots !in LauncherUiState.MIN_DOCK_SLOTS..LauncherUiState.MAX_CONFIGURABLE_DOCK_SLOTS) {
+                return null
+            }
+            parsedSlots
+        } else {
+            maxOf(LauncherUiState.DEFAULT_DOCK_SLOTS, dockComponents.size)
+                .coerceIn(LauncherUiState.MIN_DOCK_SLOTS, LauncherUiState.MAX_CONFIGURABLE_DOCK_SLOTS)
+        }
+
+        val favoriteDrawerComponents = if (
+            obj.has("favoriteDrawerComponents") && !obj.isNull("favoriteDrawerComponents")
+        ) {
+            val favArray = obj.optJSONArray("favoriteDrawerComponents") ?: return null
+            if (favArray.length() > LauncherUiState.MAX_DRAWER_FAVORITES) return null
+            val list = mutableListOf<String>()
+            for (i in 0 until favArray.length()) {
+                val comp = (favArray.opt(i) as? String)?.trim().orEmpty()
+                if (!isValidComponentKey(comp)) return null
+                list += comp
+            }
+            list.distinct()
+        } else {
+            emptyList()
         }
 
         val hiddenArray = if (obj.has("hiddenPackages") && !obj.isNull("hiddenPackages")) {
@@ -1410,7 +1476,15 @@ object LauncherBackupManager {
             monochromeIcons = monochromeIcons,
             animationLevel = animationLevel,
             autoFocusSearch = autoFocusSearch,
-            swipeDownAction = swipeDownAction,
+            swipeDownAction = swipeDownGestureAction.toLegacySwipeDownAction(),
+            swipeUpAction = swipeUpAction,
+            swipeDownGestureAction = swipeDownGestureAction,
+            doubleTapAction = doubleTapAction,
+            swipeUpAppComponent = swipeUpApp.value,
+            swipeDownAppComponent = swipeDownApp.value,
+            doubleTapAppComponent = doubleTapApp.value,
+            dockSlotCount = dockSlotCount,
+            favoriteDrawerComponents = favoriteDrawerComponents,
             homePinnedComponents = homePinned,
             dockComponents = dockComponents.distinct(),
             hiddenPackages = hiddenPackages,
@@ -1421,6 +1495,17 @@ object LauncherBackupManager {
         )
     }
 
+    private data class OptionalComponentResult(val value: String?)
+
+    private fun readOptionalComponentKey(obj: JSONObject, key: String): OptionalComponentResult? {
+        if (!obj.has(key) || obj.isNull(key)) return OptionalComponentResult(null)
+        val raw = readString(obj, key) ?: return null
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return OptionalComponentResult(null)
+        if (!isValidComponentKey(trimmed)) return null
+        return OptionalComponentResult(trimmed)
+    }
+
     private fun preferencesEquivalent(
         actual: LauncherPreferences,
         expected: LauncherPreferences
@@ -1428,6 +1513,19 @@ object LauncherBackupManager {
         val normalizedExpected = expected.copy(
             homeColumns = expected.homeColumns.coerceIn(3, 5),
             drawerColumns = expected.drawerColumns.coerceIn(3, 5),
+            swipeDownAction = expected.swipeDownGestureAction.toLegacySwipeDownAction(),
+            swipeUpAppComponent = expected.swipeUpAppComponent?.trim()?.takeIf { it.isNotEmpty() },
+            swipeDownAppComponent = expected.swipeDownAppComponent?.trim()?.takeIf { it.isNotEmpty() },
+            doubleTapAppComponent = expected.doubleTapAppComponent?.trim()?.takeIf { it.isNotEmpty() },
+            dockSlotCount = expected.dockSlotCount.coerceIn(
+                LauncherUiState.MIN_DOCK_SLOTS,
+                LauncherUiState.MAX_CONFIGURABLE_DOCK_SLOTS
+            ),
+            favoriteDrawerComponents = expected.favoriteDrawerComponents
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(LauncherUiState.MAX_DRAWER_FAVORITES),
             homePinnedComponents = expected.homePinnedComponents
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
@@ -1437,7 +1535,7 @@ object LauncherBackupManager {
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
                 .distinct()
-                .take(LauncherUiState.MAX_DOCK_APPS),
+                .take(LauncherUiState.MAX_CONFIGURABLE_DOCK_SLOTS),
             hiddenPackages = expected.hiddenPackages.filter { it.isNotBlank() }.toSet(),
             selectedIconPackPackage = expected.selectedIconPackPackage?.trim()?.takeIf { it.isNotEmpty() }
         )

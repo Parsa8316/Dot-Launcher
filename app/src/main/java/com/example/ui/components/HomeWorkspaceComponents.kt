@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,6 +38,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,7 +48,10 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -123,11 +128,16 @@ fun HomePageIndicator(
                 val cd = stringResource(R.string.home_page_indicator_cd, page.title)
                 Box(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(CircleShape)
                         .clickable { onSelectPageIndex(index) }
-                        .padding(horizontal = 2.dp, vertical = 6.dp)
+                        .padding(horizontal = 4.dp, vertical = 6.dp)
                         .testTag("home_page_dot_$index")
-                        .semantics { contentDescription = cd },
+                        .semantics {
+                            contentDescription = cd
+                            selected = isSelected
+                            role = Role.Tab
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
@@ -367,7 +377,6 @@ fun WidgetHostCard(
     val cellHeightDp = 76
     val widgetHeightDp = (widget.rowSpan.coerceIn(1, 4) * cellHeightDp).dp
     val effectiveColSpan = widget.colSpan.coerceIn(1, maxColumns)
-    val approxWidthDp = (effectiveColSpan * 84).coerceAtLeast(100)
 
     Surface(
         modifier = modifier
@@ -414,7 +423,7 @@ fun WidgetHostCard(
                             IconButton(
                                 onClick = onMoveEarlier,
                                 modifier = Modifier
-                                    .size(36.dp)
+                                    .minimumInteractiveComponentSize()
                                     .testTag("widget_move_up_${widget.id}")
                             ) {
                                 Icon(
@@ -428,7 +437,7 @@ fun WidgetHostCard(
                             IconButton(
                                 onClick = onMoveLater,
                                 modifier = Modifier
-                                    .size(36.dp)
+                                    .minimumInteractiveComponentSize()
                                     .testTag("widget_move_down_${widget.id}")
                             ) {
                                 Icon(
@@ -442,7 +451,7 @@ fun WidgetHostCard(
                             IconButton(
                                 onClick = { onResize(widget.colSpan - 1, widget.rowSpan) },
                                 modifier = Modifier
-                                    .size(36.dp)
+                                    .minimumInteractiveComponentSize()
                                     .testTag("widget_shrink_w_${widget.id}")
                             ) {
                                 Icon(
@@ -456,7 +465,7 @@ fun WidgetHostCard(
                             IconButton(
                                 onClick = { onResize(widget.colSpan + 1, widget.rowSpan) },
                                 modifier = Modifier
-                                    .size(36.dp)
+                                    .minimumInteractiveComponentSize()
                                     .testTag("widget_grow_w_${widget.id}")
                             ) {
                                 Icon(
@@ -467,23 +476,38 @@ fun WidgetHostCard(
                             }
                         }
                         if (canResizeV) {
-                            Text(
-                                text = "${effectiveColSpan}x${widget.rowSpan}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            val heightCd = stringResource(
+                                R.string.widget_cycle_height_cd,
+                                effectiveColSpan,
+                                widget.rowSpan
+                            )
+                            Box(
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(8.dp))
                                     .clickable {
                                         val nextRows = if (widget.rowSpan >= 4) 1 else widget.rowSpan + 1
                                         onResize(effectiveColSpan, nextRows)
                                     }
                                     .padding(horizontal = 6.dp, vertical = 4.dp)
-                                    .testTag("widget_cycle_height_${widget.id}")
-                            )
+                                    .semantics {
+                                        contentDescription = heightCd
+                                        role = Role.Button
+                                    }
+                                    .testTag("widget_cycle_height_${widget.id}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "${effectiveColSpan}x${widget.rowSpan}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                         IconButton(
                             onClick = onRemoveWidget,
                             modifier = Modifier
-                                .size(36.dp)
+                                .minimumInteractiveComponentSize()
                                 .testTag("widget_remove_${widget.id}")
                         ) {
                             Icon(
@@ -497,29 +521,33 @@ fun WidgetHostCard(
             }
 
             if (providerInfo != null && widgetHostBridge != null && !widget.needsRebind) {
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(widgetHeightDp)
                         .padding(6.dp)
                         .testTag("widget_host_view_${widget.id}")
                 ) {
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { ctx ->
-                            widgetHostBridge.createHostView(ctx, widget.appWidgetId, providerInfo)
-                                ?: android.widget.FrameLayout(ctx)
-                        },
-                        update = { view ->
-                            if (view is android.appwidget.AppWidgetHostView) {
-                                AndroidWidgetHostBridge.updateHostViewSize(
-                                    hostView = view,
-                                    widthDp = approxWidthDp,
-                                    heightDp = widget.rowSpan * cellHeightDp
-                                )
+                    val measuredWidthDp = maxWidth.value.toInt().coerceAtLeast(80)
+                    val measuredHeightDp = maxHeight.value.toInt().coerceAtLeast(cellHeightDp)
+                    key(widget.appWidgetId, widget.providerComponent) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { ctx ->
+                                widgetHostBridge.createHostView(ctx, widget.appWidgetId, providerInfo)
+                                    ?: android.widget.FrameLayout(ctx)
+                            },
+                            update = { view ->
+                                if (view is android.appwidget.AppWidgetHostView) {
+                                    AndroidWidgetHostBridge.updateHostViewSize(
+                                        hostView = view,
+                                        widthDp = measuredWidthDp,
+                                        heightDp = measuredHeightDp
+                                    )
+                                }
                             }
-                        }
-                    )
+                        )
+                    }
                 }
             } else {
                 // Resilient placeholder when widget needs rebinding after backup restore

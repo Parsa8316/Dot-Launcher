@@ -1,5 +1,7 @@
 # Dot Launcher 1.5.2 — Architecture & Engineering Reference
 
+> **Note:** This document describes the v1.5.2 baseline. For the current v2.0.0 architecture (advanced gestures, Drawer favorites & section headers, flexible 3–6 slot Dock, widget state persistence, Backup Schema v2, `:benchmark` Macrobenchmark module, and hardened CI), see [`ARCHITECTURE_V2_0.md`](ARCHITECTURE_V2_0.md).
+
 **Package / Application ID:** `com.dotlauncher.app` (`namespace = "com.example"`)  
 **Version:** `1.5.2` (`versionCode = 6`)  
 **SDK:** `minSdk = 24`, `targetSdk = 36`, Kotlin + Jetpack Compose + Material 3 + Room + DataStore

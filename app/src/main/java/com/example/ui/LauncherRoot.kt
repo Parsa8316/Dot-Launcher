@@ -36,6 +36,7 @@ import com.example.R
 import com.example.data.backup.StartupRecoveryState
 import com.example.data.workspace.WorkspaceItemModel
 import com.example.model.DrawerLayoutMode
+import com.example.model.HomeGestureSlot
 import com.example.model.LauncherScreen
 import com.example.model.LauncherUiState
 import com.example.ui.components.AppActionSheet
@@ -88,7 +89,12 @@ fun LauncherRoot(
 
     // Pre-resolve strings used inside callbacks
     val homeFullMsg = stringResource(R.string.action_home_full, LauncherUiState.MAX_HOME_PINNED_APPS)
-    val dockFullMsg = stringResource(R.string.action_dock_full, LauncherUiState.MAX_DOCK_APPS)
+    val dockFullMsg = stringResource(R.string.action_dock_full, uiState.preferences.dockSlotCount)
+    val drawerFavoritesFullMsg = stringResource(
+        R.string.action_drawer_favorites_full,
+        LauncherUiState.MAX_DRAWER_FAVORITES
+    )
+    val gestureAppMissingMsg = stringResource(R.string.error_gesture_app_missing)
     val alreadyPlacedMsg = stringResource(R.string.action_already_placed)
     val defaultFolderName = stringResource(R.string.folder_default_name)
     val folderDeleteInsufficientSpaceMsg = stringResource(R.string.folder_delete_insufficient_space)
@@ -115,6 +121,16 @@ fun LauncherRoot(
             uiState.allApps,
             uiState.preferences.dockComponents
         )
+    }
+    val drawerFavoriteApps = remember(
+        uiState.allApps,
+        uiState.preferences.favoriteDrawerComponents,
+        uiState.preferences.hiddenPackages
+    ) {
+        LauncherViewModel.resolveOrderedApps(
+            uiState.allApps,
+            uiState.preferences.favoriteDrawerComponents
+        ).filter { it.packageName !in uiState.preferences.hiddenPackages }
     }
     val filteredDrawerApps = remember(
         uiState.allApps,
@@ -188,13 +204,40 @@ fun LauncherRoot(
                         onAppLongPress = viewModel::openAppContextMenu,
                         onClockTap = viewModel::openClockApp,
                         onSwipeUp = {
-                            drawerAutoFocusOnce = false
-                            viewModel.openDrawer(focusSearch = false)
+                            val openedSearch = viewModel.handleHomeGesture(
+                                slot = HomeGestureSlot.SWIPE_UP,
+                                fallbackNotice = notifFallbackNotice,
+                                errorMessage = notifErrorMsg,
+                                launchErrorTemplate = { label ->
+                                    context.getString(R.string.error_launch_failed, label)
+                                },
+                                missingAppMessage = gestureAppMissingMsg
+                            )
+                            drawerAutoFocusOnce = openedSearch
                         },
                         onSwipeDown = {
-                            val openedSearch = viewModel.handleSwipeDown(
+                            val openedSearch = viewModel.handleHomeGesture(
+                                slot = HomeGestureSlot.SWIPE_DOWN,
                                 fallbackNotice = notifFallbackNotice,
-                                errorMessage = notifErrorMsg
+                                errorMessage = notifErrorMsg,
+                                launchErrorTemplate = { label ->
+                                    context.getString(R.string.error_launch_failed, label)
+                                },
+                                missingAppMessage = gestureAppMissingMsg
+                            )
+                            if (openedSearch) {
+                                drawerAutoFocusOnce = true
+                            }
+                        },
+                        onDoubleTapHome = {
+                            val openedSearch = viewModel.handleHomeGesture(
+                                slot = HomeGestureSlot.DOUBLE_TAP,
+                                fallbackNotice = notifFallbackNotice,
+                                errorMessage = notifErrorMsg,
+                                launchErrorTemplate = { label ->
+                                    context.getString(R.string.error_launch_failed, label)
+                                },
+                                missingAppMessage = gestureAppMissingMsg
                             )
                             if (openedSearch) {
                                 drawerAutoFocusOnce = true
@@ -215,6 +258,11 @@ fun LauncherRoot(
                         onRequestDefaultLauncher = onRequestDefaultLauncher,
                         onDismissDefaultBanner = viewModel::dismissDefaultLauncherBanner,
                         onSetHomeColumns = viewModel::setHomeColumns,
+                        onSetDockSlotCount = viewModel::setDockSlotCount,
+                        onMoveDockAppByDelta = viewModel::moveDockByDelta,
+                        onRemoveFromDock = { app ->
+                            viewModel.togglePinToDock(app, dockFullMsg)
+                        },
                         onSetShowClock = viewModel::setShowClock,
                         onSetShowDate = viewModel::setShowDate,
                         onSetShowWallpaper = viewModel::setShowSystemWallpaper,
@@ -254,6 +302,7 @@ fun LauncherRoot(
                     AppDrawerScreen(
                         uiState = uiState,
                         filteredApps = filteredDrawerApps,
+                        favoriteApps = drawerFavoriteApps,
                         autoFocusNow = drawerAutoFocusOnce,
                         notificationDotCounts = notificationDotCounts,
                         getCachedIcon = viewModel::getCachedIcon,
@@ -278,7 +327,7 @@ fun LauncherRoot(
                         onOpenSettings = viewModel::openSettings,
                         onBack = {
                             drawerAutoFocusOnce = false
-                            viewModel.navigateToHome()
+                            viewModel.handleBackNavigation()
                         }
                     )
                 }
@@ -318,6 +367,7 @@ fun LauncherRoot(
                         onSetMonochromeIcons = viewModel::setMonochromeIcons,
                         onSetShowIconLabels = viewModel::setShowIconLabels,
                         onSetHomeColumns = viewModel::setHomeColumns,
+                        onSetDockSlotCount = viewModel::setDockSlotCount,
                         onSetDrawerLayout = viewModel::setDrawerLayout,
                         onSetDrawerColumns = viewModel::setDrawerColumns,
                         onSetIconSize = viewModel::setIconSize,
@@ -326,6 +376,8 @@ fun LauncherRoot(
                         onSetShowDate = viewModel::setShowDate,
                         onSetAutoFocusSearch = viewModel::setAutoFocusSearch,
                         onSetSwipeDownAction = viewModel::setSwipeDownAction,
+                        onSetGestureAction = viewModel::setGestureAction,
+                        onSetGestureAppComponent = viewModel::setGestureAppComponent,
                         onSetAnimationLevel = viewModel::setAnimationLevel,
                         onSetNotificationDotsEnabled = viewModel::setNotificationDotsEnabled,
                         onOpenNotificationAccessSettings = onOpenNotificationAccessSettings,
@@ -522,6 +574,11 @@ fun LauncherRoot(
                 onToggleDockPin = {
                     viewModel.dismissAppContextMenu()
                     viewModel.togglePinToDock(contextApp, dockFullMsg)
+                },
+                isDrawerFavorite = contextApp.componentKey in uiState.preferences.favoriteDrawerComponents,
+                onToggleDrawerFavorite = {
+                    viewModel.dismissAppContextMenu()
+                    viewModel.toggleDrawerFavorite(contextApp, drawerFavoritesFullMsg)
                 },
                 onMoveEarlier = if (canMoveEarlier) {
                     {

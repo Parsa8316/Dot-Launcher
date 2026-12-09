@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -55,21 +56,29 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import com.example.BuildConfig
 import com.example.R
 import com.example.model.AccentPalette
 import com.example.model.AnimationLevel
 import com.example.model.DrawerLayoutMode
+import com.example.model.HomeGestureAction
+import com.example.model.HomeGestureSlot
 import com.example.model.IconSizeOption
 import com.example.model.LauncherTelemetry
 import com.example.model.LauncherUiState
 import com.example.model.SwipeDownAction
 import com.example.model.ThemeMode
+import com.example.model.toLegacySwipeDownAction
 import com.example.ui.components.ActionSheetRow
 import com.example.ui.components.DotIconButton
 import com.example.ui.components.DotPatternDivider
 import com.example.ui.components.DotSectionHeader
 import com.example.ui.components.DotSegmentedSelector
 import com.example.ui.components.DotToggleRow
+import com.example.ui.components.GestureActionPickerContent
+import com.example.ui.components.GestureAppPickerContent
+import com.example.ui.components.gestureActionLabel
 import com.example.ui.theme.accentPreviewColor
 import com.example.ui.theme.supportsDynamicColor
 import java.util.Locale
@@ -107,7 +116,14 @@ fun SettingsScreen(
     onSetNotificationDotsEnabled: (Boolean) -> Unit = {},
     onOpenNotificationAccessSettings: () -> Unit = {},
     onExportBackup: () -> Unit = {},
-    onImportBackup: () -> Unit = {}
+    onImportBackup: () -> Unit = {},
+    onSetDockSlotCount: (Int) -> Unit = {},
+    onSetGestureAction: (HomeGestureSlot, HomeGestureAction) -> Unit = { slot, action ->
+        if (slot == HomeGestureSlot.SWIPE_DOWN) {
+            onSetSwipeDownAction(action.toLegacySwipeDownAction())
+        }
+    },
+    onSetGestureAppComponent: (HomeGestureSlot, String?) -> Unit = { _, _ -> }
 ) {
     BackHandler(onBack = onBack)
 
@@ -119,6 +135,11 @@ fun SettingsScreen(
     }
     val dynamicSupported = remember { supportsDynamicColor() }
     var showResetDialog by remember { mutableStateOf(false) }
+    var activeGestureActionPickerSlot by remember { mutableStateOf<HomeGestureSlot?>(null) }
+    var activeGestureAppPickerSlot by remember { mutableStateOf<HomeGestureSlot?>(null) }
+    val appLabelsByComponent = remember(uiState.allApps) {
+        uiState.allApps.associate { it.componentKey to it.label }
+    }
 
     Box(
         modifier = modifier
@@ -443,6 +464,16 @@ fun SettingsScreen(
                         testTagPrefix = "settings_home_cols"
                     )
                 }
+                item(key = "dock_slots_selector") {
+                    DotSegmentedSelector(
+                        title = stringResource(R.string.settings_dock_slots_title),
+                        subtitle = stringResource(R.string.settings_dock_slots_subtitle),
+                        options = LauncherUiState.SUPPORTED_DOCK_SLOTS.map { it to "$it" },
+                        selected = prefs.dockSlotCount,
+                        onSelect = onSetDockSlotCount,
+                        testTagPrefix = "settings_dock_slots"
+                    )
+                }
                 item(key = "drawer_layout_selector") {
                     DotSegmentedSelector(
                         title = stringResource(R.string.settings_drawer_layout_title),
@@ -514,18 +545,38 @@ fun SettingsScreen(
                         testTag = "settings_auto_focus_toggle"
                     )
                 }
-                item(key = "swipe_down_selector") {
-                    DotSegmentedSelector(
-                        title = stringResource(R.string.settings_swipe_down_title),
-                        subtitle = stringResource(R.string.settings_swipe_down_note),
-                        options = listOf(
-                            SwipeDownAction.QUICK_SEARCH to stringResource(R.string.settings_swipe_down_search),
-                            SwipeDownAction.NOTIFICATIONS to stringResource(R.string.settings_swipe_down_notifications),
-                            SwipeDownAction.OFF to stringResource(R.string.settings_swipe_down_off)
-                        ),
-                        selected = prefs.swipeDownAction,
-                        onSelect = onSetSwipeDownAction,
-                        testTagPrefix = "settings_swipe_down"
+                item(key = "gesture_swipe_up_row") {
+                    GestureSettingCard(
+                        title = stringResource(R.string.settings_gesture_swipe_up_title),
+                        action = prefs.swipeUpAction,
+                        appLabel = prefs.swipeUpAppComponent?.let { appLabelsByComponent[it] },
+                        onClickAction = { activeGestureActionPickerSlot = HomeGestureSlot.SWIPE_UP },
+                        onClickPickApp = { activeGestureAppPickerSlot = HomeGestureSlot.SWIPE_UP },
+                        testTag = "settings_gesture_swipe_up",
+                        appPickerTestTag = "settings_gesture_app_swipe_up"
+                    )
+                }
+                item(key = "gesture_swipe_down_row") {
+                    GestureSettingCard(
+                        title = stringResource(R.string.settings_gesture_swipe_down_title),
+                        action = prefs.swipeDownGestureAction,
+                        appLabel = prefs.swipeDownAppComponent?.let { appLabelsByComponent[it] },
+                        helperNote = stringResource(R.string.settings_swipe_down_note),
+                        onClickAction = { activeGestureActionPickerSlot = HomeGestureSlot.SWIPE_DOWN },
+                        onClickPickApp = { activeGestureAppPickerSlot = HomeGestureSlot.SWIPE_DOWN },
+                        testTag = "settings_gesture_swipe_down",
+                        appPickerTestTag = "settings_gesture_app_swipe_down"
+                    )
+                }
+                item(key = "gesture_double_tap_row") {
+                    GestureSettingCard(
+                        title = stringResource(R.string.settings_gesture_double_tap_title),
+                        action = prefs.doubleTapAction,
+                        appLabel = prefs.doubleTapAppComponent?.let { appLabelsByComponent[it] },
+                        onClickAction = { activeGestureActionPickerSlot = HomeGestureSlot.DOUBLE_TAP },
+                        onClickPickApp = { activeGestureAppPickerSlot = HomeGestureSlot.DOUBLE_TAP },
+                        testTag = "settings_gesture_double_tap",
+                        appPickerTestTag = "settings_gesture_app_double_tap"
                     )
                 }
                 item(key = "animation_selector") {
@@ -824,7 +875,10 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = stringResource(R.string.settings_telemetry_detail),
+                                text = stringResource(
+                                    R.string.settings_telemetry_detail,
+                                    BuildConfig.VERSION_NAME
+                                ),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -881,6 +935,163 @@ fun SettingsScreen(
                 }
             }
         )
+    }
+
+    val editingSlot = activeGestureActionPickerSlot
+    val appPickerSlot = activeGestureAppPickerSlot
+    if (editingSlot != null || appPickerSlot != null) {
+        Dialog(
+            onDismissRequest = {
+                activeGestureActionPickerSlot = null
+                activeGestureAppPickerSlot = null
+            }
+        ) {
+            if (editingSlot != null) {
+                val slotTitle = when (editingSlot) {
+                    HomeGestureSlot.SWIPE_UP -> stringResource(R.string.settings_gesture_swipe_up_title)
+                    HomeGestureSlot.SWIPE_DOWN -> stringResource(R.string.settings_gesture_swipe_down_title)
+                    HomeGestureSlot.DOUBLE_TAP -> stringResource(R.string.settings_gesture_double_tap_title)
+                }
+                val currentAction = when (editingSlot) {
+                    HomeGestureSlot.SWIPE_UP -> prefs.swipeUpAction
+                    HomeGestureSlot.SWIPE_DOWN -> prefs.swipeDownGestureAction
+                    HomeGestureSlot.DOUBLE_TAP -> prefs.doubleTapAction
+                }
+                GestureActionPickerContent(
+                    title = slotTitle,
+                    selectedAction = currentAction,
+                    onSelect = { selectedAction ->
+                        onSetGestureAction(editingSlot, selectedAction)
+                        activeGestureActionPickerSlot = null
+                        if (selectedAction == HomeGestureAction.LAUNCH_APP) {
+                            activeGestureAppPickerSlot = editingSlot
+                        }
+                    },
+                    onDismiss = { activeGestureActionPickerSlot = null }
+                )
+            } else if (appPickerSlot != null) {
+                val currentComponent = when (appPickerSlot) {
+                    HomeGestureSlot.SWIPE_UP -> prefs.swipeUpAppComponent
+                    HomeGestureSlot.SWIPE_DOWN -> prefs.swipeDownAppComponent
+                    HomeGestureSlot.DOUBLE_TAP -> prefs.doubleTapAppComponent
+                }
+                GestureAppPickerContent(
+                    apps = uiState.allApps,
+                    selectedComponentKey = currentComponent,
+                    onSelectApp = { app ->
+                        onSetGestureAppComponent(appPickerSlot, app.componentKey)
+                        activeGestureAppPickerSlot = null
+                    },
+                    onDismiss = { activeGestureAppPickerSlot = null }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GestureSettingCard(
+    title: String,
+    action: HomeGestureAction,
+    appLabel: String?,
+    onClickAction: () -> Unit,
+    onClickPickApp: () -> Unit,
+    testTag: String,
+    appPickerTestTag: String,
+    helperNote: String? = null
+) {
+    val actionSummary = if (action == HomeGestureAction.LAUNCH_APP && !appLabel.isNullOrBlank()) {
+        stringResource(R.string.gesture_action_launch_app_named, appLabel)
+    } else {
+        gestureActionLabel(action)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Surface(
+                onClick = onClickAction,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .testTag(testTag)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.TouchApp,
+                        contentDescription = null,
+                        tint = if (action != HomeGestureAction.NONE) {
+                            MaterialTheme.colorScheme.secondary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = actionSummary,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (!helperNote.isNullOrBlank()) {
+                            Text(
+                                text = helperNote,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (action == HomeGestureAction.LAUNCH_APP) {
+                OutlinedButton(
+                    onClick = onClickPickApp,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp)
+                        .padding(bottom = 12.dp)
+                        .minimumInteractiveComponentSize()
+                        .testTag(appPickerTestTag)
+                ) {
+                    Text(
+                        text = if (!appLabel.isNullOrBlank()) {
+                            stringResource(R.string.settings_gesture_change_app, appLabel)
+                        } else {
+                            stringResource(R.string.settings_gesture_no_app_selected)
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
+            }
+        }
     }
 }
 

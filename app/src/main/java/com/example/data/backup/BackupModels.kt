@@ -3,7 +3,8 @@ package com.example.data.backup
 import com.example.data.workspace.RestorePageSpec
 import com.example.model.LauncherPreferences
 
-const val BACKUP_SCHEMA_VERSION = 1
+const val MIN_SUPPORTED_BACKUP_SCHEMA_VERSION = 1
+const val BACKUP_SCHEMA_VERSION = 2
 const val JOURNAL_SCHEMA_VERSION = 1
 const val MAX_BACKUP_SIZE_BYTES = 2 * 1024 * 1024 // 2 MB strict ceiling
 
@@ -38,7 +39,7 @@ sealed interface StartupRecoveryState {
 
 data class LauncherBackupPayload(
     val schemaVersion: Int = BACKUP_SCHEMA_VERSION,
-    val appVersion: String = "1.5.2",
+    val appVersion: String = "2.0.0",
     val exportedAtEpochMs: Long = 0L,
     val preferences: LauncherPreferences,
     val pages: List<RestorePageSpec>

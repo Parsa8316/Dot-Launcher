@@ -29,6 +29,8 @@ import com.example.model.AppShortcutItem
 import com.example.model.BatteryState
 import com.example.model.ClockState
 import com.example.model.DrawerLayoutMode
+import com.example.model.HomeGestureAction
+import com.example.model.HomeGestureSlot
 import com.example.model.IconSizeOption
 import com.example.model.LauncherScreen
 import com.example.model.LauncherTelemetry
@@ -354,8 +356,25 @@ class LauncherViewModel(
             orphanedWidgetIds.forEach { widgetId ->
                 widgetHostBridge?.deleteAppWidgetId(widgetId)
             }
-            if (_uiState.value.preferences.selectedIconPackPackage == packageName) {
+            val currentPrefs = _uiState.value.preferences
+            if (currentPrefs.selectedIconPackPackage == packageName) {
                 preferencesRepository.setSelectedIconPack(null)
+            }
+            val prefix = "$packageName/"
+            val filteredFavorites = currentPrefs.favoriteDrawerComponents.filterNot {
+                it.startsWith(prefix) || it == packageName
+            }
+            if (filteredFavorites.size != currentPrefs.favoriteDrawerComponents.size) {
+                preferencesRepository.saveFavoriteDrawerComponents(filteredFavorites)
+            }
+            if (currentPrefs.swipeUpAppComponent?.startsWith(prefix) == true) {
+                preferencesRepository.setGestureAppComponent(HomeGestureSlot.SWIPE_UP, null)
+            }
+            if (currentPrefs.swipeDownAppComponent?.startsWith(prefix) == true) {
+                preferencesRepository.setGestureAppComponent(HomeGestureSlot.SWIPE_DOWN, null)
+            }
+            if (currentPrefs.doubleTapAppComponent?.startsWith(prefix) == true) {
+                preferencesRepository.setGestureAppComponent(HomeGestureSlot.DOUBLE_TAP, null)
             }
         }
     }
@@ -649,7 +668,11 @@ class LauncherViewModel(
                 true
             }
             state.currentScreen == LauncherScreen.DRAWER -> {
-                navigateToHome()
+                if (state.searchQuery.isNotBlank() || state.selectedSectionLetter != null) {
+                    _uiState.update { it.copy(searchQuery = "", selectedSectionLetter = null) }
+                } else {
+                    navigateToHome()
+                }
                 true
             }
             else -> false
@@ -762,17 +785,86 @@ class LauncherViewModel(
     }
 
     fun handleSwipeDown(fallbackNotice: String, errorMessage: String): Boolean {
-        return when (_uiState.value.preferences.swipeDownAction) {
-            SwipeDownAction.QUICK_SEARCH -> {
+        return handleHomeGesture(
+            slot = HomeGestureSlot.SWIPE_DOWN,
+            fallbackNotice = fallbackNotice,
+            errorMessage = errorMessage,
+            launchErrorTemplate = { errorMessage },
+            missingAppMessage = errorMessage
+        )
+    }
+
+    /**
+     * Dispatches any configurable Home screen gesture (`SWIPE_UP`, `SWIPE_DOWN`, `DOUBLE_TAP`)
+     * using only supported Android launcher APIs.
+     *
+     * @return `true` when the Drawer was opened with quick-search auto-focus requested.
+     */
+    fun handleHomeGesture(
+        slot: HomeGestureSlot,
+        fallbackNotice: String,
+        errorMessage: String,
+        launchErrorTemplate: (String) -> String,
+        missingAppMessage: String
+    ): Boolean {
+        val prefs = _uiState.value.preferences
+        val action = when (slot) {
+            HomeGestureSlot.SWIPE_UP -> prefs.swipeUpAction
+            HomeGestureSlot.SWIPE_DOWN -> prefs.swipeDownGestureAction
+            HomeGestureSlot.DOUBLE_TAP -> prefs.doubleTapAction
+        }
+        val targetComponent = when (slot) {
+            HomeGestureSlot.SWIPE_UP -> prefs.swipeUpAppComponent
+            HomeGestureSlot.SWIPE_DOWN -> prefs.swipeDownAppComponent
+            HomeGestureSlot.DOUBLE_TAP -> prefs.doubleTapAppComponent
+        }
+
+        return when (action) {
+            HomeGestureAction.NONE -> false
+            HomeGestureAction.OPEN_APP_DRAWER -> {
+                openDrawer(focusSearch = false)
+                false
+            }
+            HomeGestureAction.QUICK_SEARCH -> {
                 openDrawer(focusSearch = true)
                 true
             }
-            SwipeDownAction.NOTIFICATIONS -> {
+            HomeGestureAction.OPEN_NOTIFICATIONS -> {
                 val res = appRepository.openNotificationSettings()
                 showMessage(if (res.isSuccess) fallbackNotice else errorMessage)
                 false
             }
-            SwipeDownAction.OFF -> false
+            HomeGestureAction.RETURN_HOME -> {
+                navigateToHome()
+                val firstPageId = _workspace.value.pages.firstOrNull()?.id ?: -1L
+                if (firstPageId > 0L) {
+                    selectActiveHomePage(firstPageId)
+                }
+                false
+            }
+            HomeGestureAction.OPEN_SETTINGS -> {
+                openSettings()
+                false
+            }
+            HomeGestureAction.OPEN_CUSTOMIZE -> {
+                openHomeCustomizeSheet()
+                false
+            }
+            HomeGestureAction.OPEN_PAGE_MANAGER -> {
+                openPageManager()
+                false
+            }
+            HomeGestureAction.LAUNCH_APP -> {
+                val targetApp = targetComponent?.let { key ->
+                    _uiState.value.allApps.firstOrNull { it.componentKey == key }
+                }
+                if (targetApp != null) {
+                    launchApp(targetApp, launchErrorTemplate)
+                } else {
+                    showMessage(missingAppMessage)
+                }
+                false
+            }
         }
     }
 
@@ -1189,7 +1281,7 @@ class LauncherViewModel(
     }
 
     // Backup & Restore (SAF)
-    suspend fun buildBackupJson(appVersion: String = "1.5.2"): String {
+    suspend fun buildBackupJson(appVersion: String = "2.0.0"): String {
         val snapshot = workspaceRepository?.getSnapshot() ?: _workspace.value
         return LauncherBackupManager.exportToJson(
             preferences = _uiState.value.preferences,
@@ -1286,13 +1378,18 @@ class LauncherViewModel(
 
     fun togglePinToDock(app: AppInfo, fullMessage: String) {
         if (!isStartupRecoveryCompleted) return
-        val current = _uiState.value.preferences.dockComponents
+        val prefs = _uiState.value.preferences
+        val current = prefs.dockComponents
+        val maxSlots = prefs.dockSlotCount.coerceIn(
+            LauncherUiState.MIN_DOCK_SLOTS,
+            LauncherUiState.MAX_CONFIGURABLE_DOCK_SLOTS
+        )
         val key = app.componentKey
         viewModelScope.launch {
             if (!isStartupRecoveryCompleted) return@launch
             if (key in current) {
                 preferencesRepository.saveDockComponents(current - key)
-            } else if (current.size >= LauncherUiState.MAX_DOCK_APPS) {
+            } else if (current.size >= maxSlots) {
                 showMessage(fullMessage)
             } else {
                 // Prevent duplicates between Home/Folders and global Dock
@@ -1302,6 +1399,52 @@ class LauncherViewModel(
                     }
                 }
                 preferencesRepository.saveDockComponents(current + key)
+            }
+        }
+    }
+
+    fun setDockSlotCount(count: Int) {
+        if (!isStartupRecoveryCompleted) return
+        val clamped = count.coerceIn(
+            LauncherUiState.MIN_DOCK_SLOTS,
+            LauncherUiState.MAX_CONFIGURABLE_DOCK_SLOTS
+        )
+        viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
+            preferencesRepository.setDockSlotCount(clamped)
+        }
+    }
+
+    fun reorderDockApps(fromIndex: Int, toIndex: Int) {
+        if (!isStartupRecoveryCompleted) return
+        val validKeys = resolveOrderedApps(
+            _uiState.value.allApps,
+            _uiState.value.preferences.dockComponents
+        ).map { it.componentKey }
+        if (fromIndex !in validKeys.indices || toIndex !in validKeys.indices || fromIndex == toIndex) {
+            return
+        }
+        val mutable = validKeys.toMutableList()
+        val moved = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, moved)
+        viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
+            preferencesRepository.saveDockComponents(mutable)
+        }
+    }
+
+    fun toggleDrawerFavorite(app: AppInfo, fullMessage: String) {
+        if (!isStartupRecoveryCompleted) return
+        val current = _uiState.value.preferences.favoriteDrawerComponents
+        val key = app.componentKey
+        viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
+            if (key in current) {
+                preferencesRepository.saveFavoriteDrawerComponents(current - key)
+            } else if (current.size >= LauncherUiState.MAX_DRAWER_FAVORITES) {
+                showMessage(fullMessage)
+            } else {
+                preferencesRepository.saveFavoriteDrawerComponents(current + key)
             }
         }
     }
@@ -1354,13 +1497,7 @@ class LauncherViewModel(
         if (index == -1) return
         val target = (index + delta).coerceIn(0, validKeys.lastIndex)
         if (target == index) return
-        val mutable = validKeys.toMutableList()
-        val moved = mutable.removeAt(index)
-        mutable.add(target, moved)
-        viewModelScope.launch {
-            if (!isStartupRecoveryCompleted) return@launch
-            preferencesRepository.saveDockComponents(mutable)
-        }
+        reorderDockApps(index, target)
     }
 
     // Hidden Apps Management
@@ -1514,6 +1651,22 @@ class LauncherViewModel(
         }
     }
 
+    fun setGestureAction(slot: HomeGestureSlot, action: HomeGestureAction) {
+        if (!isStartupRecoveryCompleted) return
+        viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
+            preferencesRepository.setGestureAction(slot, action)
+        }
+    }
+
+    fun setGestureAppComponent(slot: HomeGestureSlot, componentKey: String?) {
+        if (!isStartupRecoveryCompleted) return
+        viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
+            preferencesRepository.setGestureAppComponent(slot, componentKey)
+        }
+    }
+
     fun resetAllSettings(doneMessage: String) {
         if (!isStartupRecoveryCompleted) return
         viewModelScope.launch {
@@ -1576,7 +1729,7 @@ class LauncherViewModel(
                 if (app.packageName in hiddenPackages) return@filter false
                 val matchesQuery = normalizedQuery.isEmpty() ||
                     app.normalizedLabel.contains(normalizedQuery) ||
-                    app.packageName.lowercase(Locale.ROOT).contains(normalizedQuery)
+                    app.normalizedPackageName.contains(normalizedQuery)
                 val matchesLetter = sectionLetter == null || app.sectionLetter == sectionLetter
                 matchesQuery && matchesLetter
             }

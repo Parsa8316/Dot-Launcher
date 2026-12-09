@@ -9,17 +9,22 @@ import androidx.compose.ui.input.pointer.pointerInput
 import com.example.model.AnimationLevel
 
 /**
- * Attaches lightweight home-screen vertical swipe gestures (swipe up -> App Drawer,
- * swipe down -> configured action) and long-press customization menu detection.
+ * Attaches lightweight home-screen vertical swipe gestures (configurable swipe up & swipe down),
+ * optional double-tap on empty Home space, and long-press customization menu detection.
+ *
+ * When [onDoubleTapHome] is null, double-tap detection is not registered so single-tap and
+ * long-press gestures incur zero additional disambiguation delay.
  */
 fun Modifier.launcherHomeGestures(
     swipeThresholdPx: Float,
     onSwipeUp: () -> Unit,
     onSwipeDown: () -> Unit,
-    onLongPressHome: () -> Unit
+    onLongPressHome: () -> Unit,
+    onDoubleTapHome: (() -> Unit)? = null
 ): Modifier = this
-    .pointerInput(onLongPressHome) {
+    .pointerInput(onLongPressHome, onDoubleTapHome) {
         detectTapGestures(
+            onDoubleTap = onDoubleTapHome?.let { callback -> { callback() } },
             onLongPress = { onLongPressHome() }
         )
     }

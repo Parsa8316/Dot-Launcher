@@ -45,7 +45,55 @@ data class PendingWidgetBindRequest(
     val colSpan: Int,
     val rowSpan: Int,
     val rebindExistingItemId: Long? = null
-)
+) {
+    fun toBundle(): Bundle = Bundle().apply {
+        putInt(KEY_APP_WIDGET_ID, appWidgetId)
+        putString(KEY_PROVIDER, provider.flattenToString())
+        putString(KEY_LABEL, label)
+        putLong(KEY_TARGET_PAGE_ID, targetPageId)
+        putInt(KEY_COL_SPAN, colSpan)
+        putInt(KEY_ROW_SPAN, rowSpan)
+        if (rebindExistingItemId != null) {
+            putLong(KEY_REBIND_ITEM_ID, rebindExistingItemId)
+        }
+    }
+
+    companion object {
+        private const val KEY_APP_WIDGET_ID = "app_widget_id"
+        private const val KEY_PROVIDER = "provider"
+        private const val KEY_LABEL = "label"
+        private const val KEY_TARGET_PAGE_ID = "target_page_id"
+        private const val KEY_COL_SPAN = "col_span"
+        private const val KEY_ROW_SPAN = "row_span"
+        private const val KEY_REBIND_ITEM_ID = "rebind_item_id"
+
+        fun fromBundle(bundle: Bundle?): PendingWidgetBindRequest? {
+            if (bundle == null) return null
+            val widgetId = bundle.getInt(KEY_APP_WIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+            val providerRaw = bundle.getString(KEY_PROVIDER) ?: return null
+            val component = ComponentName.unflattenFromString(providerRaw) ?: return null
+            if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return null
+            val label = bundle.getString(KEY_LABEL).orEmpty().ifBlank { providerRaw }
+            val targetPageId = bundle.getLong(KEY_TARGET_PAGE_ID, -1L)
+            val colSpan = bundle.getInt(KEY_COL_SPAN, 2).coerceIn(1, 5)
+            val rowSpan = bundle.getInt(KEY_ROW_SPAN, 2).coerceIn(1, 5)
+            val rebindId = if (bundle.containsKey(KEY_REBIND_ITEM_ID)) {
+                bundle.getLong(KEY_REBIND_ITEM_ID)
+            } else {
+                null
+            }
+            return PendingWidgetBindRequest(
+                appWidgetId = widgetId,
+                provider = component,
+                label = label,
+                targetPageId = targetPageId,
+                colSpan = colSpan,
+                rowSpan = rowSpan,
+                rebindExistingItemId = rebindId
+            )
+        }
+    }
+}
 
 /**
  * Result of initiating a widget bind request.

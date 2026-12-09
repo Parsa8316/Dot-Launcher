@@ -13,11 +13,15 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.AccentPalette
 import com.example.model.AnimationLevel
 import com.example.model.DrawerLayoutMode
+import com.example.model.HomeGestureAction
+import com.example.model.HomeGestureSlot
 import com.example.model.IconSizeOption
 import com.example.model.LauncherPreferences
 import com.example.model.LauncherUiState
 import com.example.model.SwipeDownAction
 import com.example.model.ThemeMode
+import com.example.model.toHomeGestureAction
+import com.example.model.toLegacySwipeDownAction
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -57,6 +61,14 @@ class LauncherPreferencesRepository(
         val ANIMATION_LEVEL = stringPreferencesKey("animation_level")
         val AUTO_FOCUS_SEARCH = booleanPreferencesKey("auto_focus_search")
         val SWIPE_DOWN_ACTION = stringPreferencesKey("swipe_down_action")
+        val SWIPE_UP_ACTION = stringPreferencesKey("swipe_up_action")
+        val SWIPE_DOWN_GESTURE_ACTION = stringPreferencesKey("swipe_down_gesture_action")
+        val DOUBLE_TAP_ACTION = stringPreferencesKey("double_tap_action")
+        val SWIPE_UP_APP_COMPONENT = stringPreferencesKey("swipe_up_app_component")
+        val SWIPE_DOWN_APP_COMPONENT = stringPreferencesKey("swipe_down_app_component")
+        val DOUBLE_TAP_APP_COMPONENT = stringPreferencesKey("double_tap_app_component")
+        val DOCK_SLOT_COUNT = intPreferencesKey("dock_slot_count")
+        val FAVORITE_DRAWER_COMPONENTS = stringPreferencesKey("favorite_drawer_components_csv")
         val HOME_PINNED_COMPONENTS = stringPreferencesKey("home_pinned_components_csv")
         val LEGACY_PINNED_PACKAGES = stringPreferencesKey("pinned_packages_csv")
         val DOCK_COMPONENTS = stringPreferencesKey("dock_components_csv")
@@ -70,7 +82,20 @@ class LauncherPreferencesRepository(
     val preferencesFlow: Flow<LauncherPreferences> = dataStore.data.map { prefs ->
         val rawHome = prefs[Keys.HOME_PINNED_COMPONENTS] ?: prefs[Keys.LEGACY_PINNED_PACKAGES].orEmpty()
         val homePinned = parseOrderedCsv(rawHome, LauncherUiState.MAX_HOME_PINNED_APPS)
-        val dockList = parseOrderedCsv(prefs[Keys.DOCK_COMPONENTS].orEmpty(), LauncherUiState.MAX_DOCK_APPS)
+        val dockList = parseOrderedCsv(
+            prefs[Keys.DOCK_COMPONENTS].orEmpty(),
+            LauncherUiState.MAX_CONFIGURABLE_DOCK_SLOTS
+        )
+        val favoriteDrawer = parseOrderedCsv(
+            prefs[Keys.FAVORITE_DRAWER_COMPONENTS].orEmpty(),
+            LauncherUiState.MAX_DRAWER_FAVORITES
+        )
+        val legacySwipeDown = enumOrDefault(prefs[Keys.SWIPE_DOWN_ACTION], SwipeDownAction.QUICK_SEARCH)
+        val swipeDownGesture = prefs[Keys.SWIPE_DOWN_GESTURE_ACTION]?.let {
+            enumOrDefault(it, legacySwipeDown.toHomeGestureAction())
+        } ?: legacySwipeDown.toHomeGestureAction()
+        val dockSlotCount = (prefs[Keys.DOCK_SLOT_COUNT] ?: LauncherUiState.DEFAULT_DOCK_SLOTS)
+            .coerceIn(LauncherUiState.MIN_DOCK_SLOTS, LauncherUiState.MAX_CONFIGURABLE_DOCK_SLOTS)
 
         LauncherPreferences(
             themeMode = enumOrDefault(prefs[Keys.THEME_MODE], ThemeMode.DARK),
@@ -88,7 +113,15 @@ class LauncherPreferencesRepository(
             monochromeIcons = prefs[Keys.MONOCHROME_ICONS] ?: false,
             animationLevel = enumOrDefault(prefs[Keys.ANIMATION_LEVEL], AnimationLevel.STANDARD),
             autoFocusSearch = prefs[Keys.AUTO_FOCUS_SEARCH] ?: false,
-            swipeDownAction = enumOrDefault(prefs[Keys.SWIPE_DOWN_ACTION], SwipeDownAction.QUICK_SEARCH),
+            swipeDownAction = legacySwipeDown,
+            swipeUpAction = enumOrDefault(prefs[Keys.SWIPE_UP_ACTION], HomeGestureAction.OPEN_APP_DRAWER),
+            swipeDownGestureAction = swipeDownGesture,
+            doubleTapAction = enumOrDefault(prefs[Keys.DOUBLE_TAP_ACTION], HomeGestureAction.NONE),
+            swipeUpAppComponent = prefs[Keys.SWIPE_UP_APP_COMPONENT]?.trim()?.takeIf { it.isNotEmpty() },
+            swipeDownAppComponent = prefs[Keys.SWIPE_DOWN_APP_COMPONENT]?.trim()?.takeIf { it.isNotEmpty() },
+            doubleTapAppComponent = prefs[Keys.DOUBLE_TAP_APP_COMPONENT]?.trim()?.takeIf { it.isNotEmpty() },
+            dockSlotCount = dockSlotCount,
+            favoriteDrawerComponents = favoriteDrawer,
             homePinnedComponents = homePinned,
             dockComponents = dockList,
             hiddenPackages = prefs[Keys.HIDDEN_PACKAGES] ?: emptySet(),
@@ -103,7 +136,7 @@ class LauncherPreferencesRepository(
         dataStore.edit { prefs ->
             if (prefs[Keys.HAS_INITIALIZED_DEFAULTS] != true) {
                 prefs[Keys.HOME_PINNED_COMPONENTS] = sanitizeList(homeComponents, LauncherUiState.MAX_HOME_PINNED_APPS).joinToString(",")
-                prefs[Keys.DOCK_COMPONENTS] = sanitizeList(dockComponents, LauncherUiState.MAX_DOCK_APPS).joinToString(",")
+                prefs[Keys.DOCK_COMPONENTS] = sanitizeList(dockComponents, LauncherUiState.MAX_CONFIGURABLE_DOCK_SLOTS).joinToString(",")
                 prefs[Keys.HAS_INITIALIZED_DEFAULTS] = true
             }
         }
@@ -118,10 +151,27 @@ class LauncherPreferencesRepository(
     }
 
     suspend fun saveDockComponents(components: List<String>) {
-        val sanitized = sanitizeList(components, LauncherUiState.MAX_DOCK_APPS)
+        val sanitized = sanitizeList(components, LauncherUiState.MAX_CONFIGURABLE_DOCK_SLOTS)
         dataStore.edit { prefs ->
             prefs[Keys.DOCK_COMPONENTS] = sanitized.joinToString(",")
             prefs[Keys.HAS_INITIALIZED_DEFAULTS] = true
+        }
+    }
+
+    suspend fun setDockSlotCount(count: Int) {
+        val clamped = count.coerceIn(
+            LauncherUiState.MIN_DOCK_SLOTS,
+            LauncherUiState.MAX_CONFIGURABLE_DOCK_SLOTS
+        )
+        dataStore.edit { prefs ->
+            prefs[Keys.DOCK_SLOT_COUNT] = clamped
+        }
+    }
+
+    suspend fun saveFavoriteDrawerComponents(components: List<String>) {
+        val sanitized = sanitizeList(components, LauncherUiState.MAX_DRAWER_FAVORITES)
+        dataStore.edit { prefs ->
+            prefs[Keys.FAVORITE_DRAWER_COMPONENTS] = sanitized.joinToString(",")
         }
     }
 
@@ -192,7 +242,39 @@ class LauncherPreferencesRepository(
     }
 
     suspend fun setSwipeDownAction(action: SwipeDownAction) {
-        dataStore.edit { it[Keys.SWIPE_DOWN_ACTION] = action.name }
+        dataStore.edit { prefs ->
+            prefs[Keys.SWIPE_DOWN_ACTION] = action.name
+            prefs[Keys.SWIPE_DOWN_GESTURE_ACTION] = action.toHomeGestureAction().name
+        }
+    }
+
+    suspend fun setGestureAction(slot: HomeGestureSlot, action: HomeGestureAction) {
+        dataStore.edit { prefs ->
+            when (slot) {
+                HomeGestureSlot.SWIPE_UP -> prefs[Keys.SWIPE_UP_ACTION] = action.name
+                HomeGestureSlot.SWIPE_DOWN -> {
+                    prefs[Keys.SWIPE_DOWN_GESTURE_ACTION] = action.name
+                    prefs[Keys.SWIPE_DOWN_ACTION] = action.toLegacySwipeDownAction().name
+                }
+                HomeGestureSlot.DOUBLE_TAP -> prefs[Keys.DOUBLE_TAP_ACTION] = action.name
+            }
+        }
+    }
+
+    suspend fun setGestureAppComponent(slot: HomeGestureSlot, componentKey: String?) {
+        val cleaned = componentKey?.trim().orEmpty()
+        dataStore.edit { prefs ->
+            val key = when (slot) {
+                HomeGestureSlot.SWIPE_UP -> Keys.SWIPE_UP_APP_COMPONENT
+                HomeGestureSlot.SWIPE_DOWN -> Keys.SWIPE_DOWN_APP_COMPONENT
+                HomeGestureSlot.DOUBLE_TAP -> Keys.DOUBLE_TAP_APP_COMPONENT
+            }
+            if (cleaned.isEmpty()) {
+                prefs.remove(key)
+            } else {
+                prefs[key] = cleaned
+            }
+        }
     }
 
     suspend fun setSelectedIconPack(packageName: String?) {
@@ -235,14 +317,34 @@ class LauncherPreferencesRepository(
             prefs[Keys.MONOCHROME_ICONS] = restored.monochromeIcons
             prefs[Keys.ANIMATION_LEVEL] = restored.animationLevel.name
             prefs[Keys.AUTO_FOCUS_SEARCH] = restored.autoFocusSearch
-            prefs[Keys.SWIPE_DOWN_ACTION] = restored.swipeDownAction.name
+            prefs[Keys.SWIPE_DOWN_ACTION] = restored.swipeDownGestureAction.toLegacySwipeDownAction().name
+            prefs[Keys.SWIPE_UP_ACTION] = restored.swipeUpAction.name
+            prefs[Keys.SWIPE_DOWN_GESTURE_ACTION] = restored.swipeDownGestureAction.name
+            prefs[Keys.DOUBLE_TAP_ACTION] = restored.doubleTapAction.name
+
+            val swipeUpApp = restored.swipeUpAppComponent?.trim().orEmpty()
+            if (swipeUpApp.isEmpty()) prefs.remove(Keys.SWIPE_UP_APP_COMPONENT) else prefs[Keys.SWIPE_UP_APP_COMPONENT] = swipeUpApp
+            val swipeDownApp = restored.swipeDownAppComponent?.trim().orEmpty()
+            if (swipeDownApp.isEmpty()) prefs.remove(Keys.SWIPE_DOWN_APP_COMPONENT) else prefs[Keys.SWIPE_DOWN_APP_COMPONENT] = swipeDownApp
+            val doubleTapApp = restored.doubleTapAppComponent?.trim().orEmpty()
+            if (doubleTapApp.isEmpty()) prefs.remove(Keys.DOUBLE_TAP_APP_COMPONENT) else prefs[Keys.DOUBLE_TAP_APP_COMPONENT] = doubleTapApp
+
+            prefs[Keys.DOCK_SLOT_COUNT] = restored.dockSlotCount.coerceIn(
+                LauncherUiState.MIN_DOCK_SLOTS,
+                LauncherUiState.MAX_CONFIGURABLE_DOCK_SLOTS
+            )
+            prefs[Keys.FAVORITE_DRAWER_COMPONENTS] = sanitizeList(
+                restored.favoriteDrawerComponents,
+                LauncherUiState.MAX_DRAWER_FAVORITES
+            ).joinToString(",")
+
             prefs[Keys.HOME_PINNED_COMPONENTS] = sanitizeList(
                 restored.homePinnedComponents,
                 LauncherUiState.MAX_HOME_PINNED_APPS
             ).joinToString(",")
             prefs[Keys.DOCK_COMPONENTS] = sanitizeList(
                 restored.dockComponents,
-                LauncherUiState.MAX_DOCK_APPS
+                LauncherUiState.MAX_CONFIGURABLE_DOCK_SLOTS
             ).joinToString(",")
             prefs[Keys.HIDDEN_PACKAGES] = restored.hiddenPackages.filter { it.isNotBlank() }.toSet()
             prefs[Keys.HAS_INITIALIZED_DEFAULTS] = restored.hasInitializedDefaults

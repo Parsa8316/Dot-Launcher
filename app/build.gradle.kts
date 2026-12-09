@@ -13,8 +13,8 @@ android {
         applicationId = "com.dotlauncher.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 6
-        versionName = "1.5.2"
+        versionCode = 7
+        versionName = "2.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -53,6 +53,12 @@ android {
         debug {
             // ۳. کامنت شده تا از کلید دیباگ استاندارد سیستم استفاده شود:
             // signingConfig = signingConfigs.getByName("debugConfig")
+        }
+        create("benchmark") {
+            initWith(buildTypes.getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+            isDebuggable = false
         }
     }
 
@@ -97,6 +103,7 @@ dependencies {
     ksp(libs.androidx.room.compiler)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.core)
+    implementation(libs.androidx.profileinstaller)
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)

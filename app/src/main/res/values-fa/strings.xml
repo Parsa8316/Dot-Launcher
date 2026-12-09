@@ -153,7 +153,7 @@
     <string name="settings_reset_done">تنظیمات لانچر بازنشانی شد</string>
 
     <string name="settings_telemetry_format">برنامه‌ها: %1$d // آیکون‌ها: %2$d (%3$s / %4$s)</string>
-    <string name="settings_telemetry_detail">نسخه ۱.۵.۲ // دریافت‌کننده‌های چرخه حیات // شنونده اعلان اختیاری</string>
+    <string name="settings_telemetry_detail">نسخه %1$s // دریافت‌کننده‌های چرخه حیات // شنونده اعلان اختیاری</string>
 
     <!-- صفحه برنامه‌های پنهان -->
     <string name="hidden_apps_title">برنامه‌های پنهان</string>
@@ -280,4 +280,43 @@
     <string name="recovery_blocked_preserved_note">گزارش بازیابی حفظ شد // هیچ داده‌ای حذف نشد.</string>
     <string name="recovery_retry_button">تلاش دوباره برای بازیابی</string>
     <string name="recovery_retrying_button">در حال تلاش دوباره…</string>
+
+    <!-- نسخه ۲.۰.۰: ژست‌ها، شخصی‌سازی نوار پایین، برگزیده‌های کشو و دسترسی‌پذیری -->
+    <string name="settings_dock_slots_title">تعداد جایگاه‌های نوار پایین</string>
+    <string name="settings_dock_slots_subtitle">تعداد برنامه‌های سنجاق‌شده در کنار دکمه کشوی برنامه‌ها</string>
+    <string name="customize_dock_slots_format">%1$d جایگاه</string>
+
+    <string name="settings_gesture_swipe_up_title">کشیدن به بالا در صفحه خانه</string>
+    <string name="settings_gesture_swipe_down_title">کشیدن به پایین در صفحه خانه</string>
+    <string name="settings_gesture_double_tap_title">دو بار ضربه روی فضای خالی خانه</string>
+    <string name="settings_gesture_dialog_title">انتخاب عملکرد ژست</string>
+    <string name="settings_gesture_app_picker_title">انتخاب برنامه برای اجرا</string>
+    <string name="settings_gesture_app_search_hint">جستجوی برنامه‌ها…</string>
+    <string name="settings_gesture_change_app">برنامه هدف: %1$s</string>
+    <string name="settings_gesture_no_app_selected">برنامه‌ای انتخاب نشده — برای انتخاب بزنید</string>
+    <string name="settings_gesture_no_apps_available">هیچ برنامه قابل اجرایی یافت نشد</string>
+    <string name="gesture_action_none">هیچ‌کدام</string>
+    <string name="gesture_action_open_drawer">باز کردن کشوی برنامه‌ها</string>
+    <string name="gesture_action_quick_search">جستجوی سریع</string>
+    <string name="gesture_action_open_notifications">اعلان‌ها</string>
+    <string name="gesture_action_return_home">بازگشت به صفحه اول خانه</string>
+    <string name="gesture_action_open_settings">باز کردن تنظیمات لانچر</string>
+    <string name="gesture_action_open_customize">شخصی‌سازی صفحه خانه</string>
+    <string name="gesture_action_open_page_manager">مدیریت صفحه‌های خانه</string>
+    <string name="gesture_action_launch_app">اجرای یک برنامه مشخص</string>
+    <string name="gesture_action_launch_app_named">اجرای %1$s</string>
+    <string name="error_gesture_app_missing">برنامه تعیین‌شده برای این ژست انتخاب نشده یا حذف شده است</string>
+
+    <string name="drawer_favorites_header">برگزیده‌ها</string>
+    <string name="drawer_favorite_badge">برگزیده</string>
+    <string name="drawer_section_header_cd">بخش %1$s</string>
+    <string name="drawer_empty_search_query">برنامه‌ای برای «%1$s» پیدا نشد</string>
+    <string name="action_add_drawer_favorite">افزودن به برگزیده‌های کشو</string>
+    <string name="action_remove_drawer_favorite">حذف از برگزیده‌های کشو</string>
+    <string name="action_drawer_favorites_full">برگزیده‌های کشو پر است (%1$d/%1$d). ابتدا یکی را حذف کنید.</string>
+
+    <string name="dock_move_earlier_cd">انتقال %1$s به قبل در نوار پایین</string>
+    <string name="dock_move_later_cd">انتقال %1$s به بعد در نوار پایین</string>
+    <string name="dock_remove_cd">حذف %1$s از نوار پایین</string>
+    <string name="widget_cycle_height_cd">اندازه ویجت %1$d در %2$d؛ برای تغییر ارتفاع ضربه بزنید</string>
 </resources>

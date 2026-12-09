@@ -33,6 +33,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Done
@@ -72,7 +74,9 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -86,6 +90,7 @@ import com.example.data.workspace.WorkspaceSnapshot
 import com.example.model.AppInfo
 import com.example.model.BatteryState
 import com.example.model.ClockState
+import com.example.model.HomeGestureAction
 import com.example.model.LauncherPreferences
 import com.example.model.LauncherUiState
 import com.example.ui.components.ActionSheetRow
@@ -141,7 +146,11 @@ fun HomeScreen(
     onMergeIntoFolder: (Long, Long, Long) -> Unit = { _, _, _ -> },
     onRemoveWorkspaceItem: (Long) -> Unit = {},
     onResizeWidget: (Long, Int, Int) -> Unit = { _, _, _ -> },
-    onRebindWidget: (WorkspaceItemModel.WidgetItem) -> Unit = {}
+    onRebindWidget: (WorkspaceItemModel.WidgetItem) -> Unit = {},
+    onDoubleTapHome: (() -> Unit)? = null,
+    onSetDockSlotCount: (Int) -> Unit = {},
+    onMoveDockAppByDelta: (String, Int) -> Unit = { _, _ -> },
+    onRemoveFromDock: (AppInfo) -> Unit = {}
 ) {
     val prefs = uiState.preferences
     val density = LocalDensity.current
@@ -167,7 +176,12 @@ fun HomeScreen(
                 swipeThresholdPx = swipeThresholdPx,
                 onSwipeUp = onSwipeUp,
                 onSwipeDown = onSwipeDown,
-                onLongPressHome = onOpenCustomize
+                onLongPressHome = onOpenCustomize,
+                onDoubleTapHome = if (prefs.doubleTapAction != HomeGestureAction.NONE) {
+                    onDoubleTapHome
+                } else {
+                    null
+                }
             )
             .statusBarsPadding()
             .navigationBarsPadding()
@@ -368,7 +382,9 @@ fun HomeScreen(
 
             // Favorites Dock + Signature 3x3 Dot-Matrix App Drawer Trigger
             FavoritesDock(
-                dockApps = dockApps,
+                dockApps = dockApps.take(prefs.dockSlotCount),
+                maxDockSlots = prefs.dockSlotCount,
+                isEditMode = uiState.isHomeEditMode,
                 monochromeIcons = prefs.monochromeIcons,
                 iconPackKey = prefs.selectedIconPackPackage,
                 notificationDotCounts = notificationDotCounts,
@@ -376,6 +392,8 @@ fun HomeScreen(
                 loadIcon = loadIcon,
                 onAppTap = onAppTap,
                 onAppLongPress = onAppLongPress,
+                onMoveDockAppByDelta = onMoveDockAppByDelta,
+                onRemoveFromDock = onRemoveFromDock,
                 onOpenDrawer = onOpenDrawer
             )
         }
@@ -396,6 +414,7 @@ fun HomeScreen(
                 if (pageId > 0L) onCreateEmptyFolder(pageId)
             },
             onSelectColumns = onSetHomeColumns,
+            onSelectDockSlots = onSetDockSlotCount,
             onToggleClock = onSetShowClock,
             onToggleDate = onSetShowDate,
             onToggleWallpaper = onSetShowWallpaper,
@@ -573,13 +592,15 @@ private fun DefaultLauncherPill(
             )
             IconButton(
                 onClick = onDismiss,
-                modifier = Modifier.size(30.dp)
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("dismiss_default_launcher_banner")
             ) {
                 Icon(
                     imageVector = Icons.Filled.Close,
                     contentDescription = stringResource(R.string.home_dismiss_banner_cd),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(14.dp)
+                    modifier = Modifier.size(16.dp)
                 )
             }
         }
@@ -599,7 +620,7 @@ private fun EditModeBanner(onDone: () -> Unit) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -610,12 +631,22 @@ private fun EditModeBanner(onDone: () -> Unit) {
                 modifier = Modifier.weight(1f)
             )
             Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = stringResource(R.string.home_edit_done),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.secondary,
-                modifier = Modifier.clickable(onClick = onDone)
-            )
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onDone)
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .semantics { role = Role.Button }
+                    .testTag("edit_mode_banner_done"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = stringResource(R.string.home_edit_done),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+            }
         }
     }
 }
@@ -908,6 +939,8 @@ private fun HomePinnedGrid(
 @Composable
 private fun FavoritesDock(
     dockApps: List<AppInfo>,
+    maxDockSlots: Int,
+    isEditMode: Boolean,
     monochromeIcons: Boolean,
     iconPackKey: String?,
     notificationDotCounts: Map<String, Int>,
@@ -915,6 +948,8 @@ private fun FavoritesDock(
     loadIcon: suspend (AppInfo) -> ImageBitmap?,
     onAppTap: (AppInfo) -> Unit,
     onAppLongPress: (AppInfo) -> Unit,
+    onMoveDockAppByDelta: (String, Int) -> Unit,
+    onRemoveFromDock: (AppInfo) -> Unit,
     onOpenDrawer: () -> Unit
 ) {
     Column(
@@ -933,35 +968,138 @@ private fun FavoritesDock(
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.90f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            border = BorderStroke(
+                width = if (isEditMode) 1.5.dp else 1.dp,
+                color = if (isEditMode) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline
+            ),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("favorites_dock")
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceEvenly
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                dockApps.forEach { app ->
-                    LauncherAppTile(
-                        app = app,
-                        getCachedIcon = getCachedIcon,
-                        loadIcon = loadIcon,
-                        monochromeIcons = monochromeIcons,
-                        iconSize = 46.dp,
-                        showLabel = false,
-                        onTap = { onAppTap(app) },
-                        onLongPress = { onAppLongPress(app) },
-                        testTagPrefix = "dock_app",
-                        iconPackKey = iconPackKey,
-                        hasNotificationDot = (notificationDotCounts[app.packageName] ?: 0) > 0
-                    )
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                ) {
+                    // Responsive dock icon sizing for 3..6 configured slots + drawer trigger
+                    val totalVisualSlots = (dockApps.size.coerceAtLeast(1) + 1)
+                        .coerceAtMost(maxDockSlots + 1)
+                    val perSlotDp = (maxWidth - 16.dp) / totalVisualSlots
+                    val dockIconSize = (perSlotDp - 12.dp).coerceIn(36.dp, 48.dp)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        dockApps.forEach { app ->
+                            LauncherAppTile(
+                                app = app,
+                                getCachedIcon = getCachedIcon,
+                                loadIcon = loadIcon,
+                                monochromeIcons = monochromeIcons,
+                                iconSize = dockIconSize,
+                                showLabel = false,
+                                isEditMode = isEditMode,
+                                onRemoveClick = if (isEditMode) {
+                                    { onRemoveFromDock(app) }
+                                } else {
+                                    null
+                                },
+                                onTap = {
+                                    if (isEditMode) {
+                                        onAppLongPress(app)
+                                    } else {
+                                        onAppTap(app)
+                                    }
+                                },
+                                onLongPress = { onAppLongPress(app) },
+                                testTagPrefix = "dock_app",
+                                iconPackKey = iconPackKey,
+                                hasNotificationDot = (notificationDotCounts[app.packageName] ?: 0) > 0
+                            )
+                        }
+
+                        DotDrawerTriggerButton(onClick = onOpenDrawer)
+                    }
                 }
 
-                DotDrawerTriggerButton(onClick = onOpenDrawer)
+                // Edit-mode Dock reorder & remove controls with accessible >= 48dp targets
+                if (isEditMode && dockApps.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp)
+                            .padding(bottom = 8.dp)
+                            .testTag("dock_edit_controls"),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        dockApps.forEachIndexed { index, app ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                                    .padding(horizontal = 10.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = app.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (index > 0) {
+                                    IconButton(
+                                        onClick = { onMoveDockAppByDelta(app.componentKey, -1) },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("dock_move_earlier_${app.packageName}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                            contentDescription = stringResource(R.string.dock_move_earlier_cd, app.label),
+                                            tint = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                                if (index < dockApps.lastIndex) {
+                                    IconButton(
+                                        onClick = { onMoveDockAppByDelta(app.componentKey, 1) },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("dock_move_later_${app.packageName}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                            contentDescription = stringResource(R.string.dock_move_later_cd, app.label),
+                                            tint = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { onRemoveFromDock(app) },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("dock_remove_${app.packageName}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = stringResource(R.string.dock_remove_cd, app.label),
+                                        tint = MaterialTheme.colorScheme.secondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1013,6 +1151,7 @@ private fun HomeCustomizeSheet(
     onAddWidgetClick: () -> Unit,
     onCreateFolderClick: () -> Unit,
     onSelectColumns: (Int) -> Unit,
+    onSelectDockSlots: (Int) -> Unit,
     onToggleClock: (Boolean) -> Unit,
     onToggleDate: (Boolean) -> Unit,
     onToggleWallpaper: (Boolean) -> Unit,
@@ -1101,6 +1240,16 @@ private fun HomeCustomizeSheet(
                 selected = prefs.homeColumns,
                 onSelect = onSelectColumns,
                 testTagPrefix = "customize_home_cols"
+            )
+
+            DotSegmentedSelector(
+                title = stringResource(R.string.settings_dock_slots_title),
+                options = LauncherUiState.SUPPORTED_DOCK_SLOTS.map {
+                    it to stringResource(R.string.customize_dock_slots_format, it)
+                },
+                selected = prefs.dockSlotCount,
+                onSelect = onSelectDockSlots,
+                testTagPrefix = "customize_dock_slots"
             )
 
             DotToggleRow(
