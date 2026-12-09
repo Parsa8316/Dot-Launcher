@@ -83,6 +83,7 @@ fun HomePageIndicator(
 
     Row(
         modifier = modifier
+            .markHomeInteractiveChild(blockSwipes = true)
             .fillMaxWidth()
             .padding(vertical = 4.dp)
             .testTag("home_page_indicator"),
@@ -194,6 +195,7 @@ fun WorkspaceFolderTile(
 
     Box(
         modifier = modifier
+            .markHomeInteractiveChild(blockSwipes = false)
             .clip(RoundedCornerShape(14.dp))
             .combinedClickable(
                 onClick = onTap,
@@ -380,6 +382,7 @@ fun WidgetHostCard(
 
     Surface(
         modifier = modifier
+            .markHomeInteractiveChild(blockSwipes = true)
             .fillMaxWidth()
             .testTag("widget_card_${widget.id}"),
         shape = RoundedCornerShape(16.dp),

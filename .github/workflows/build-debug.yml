@@ -80,13 +80,13 @@ jobs:
             gradle :app:lint --stacktrace
           fi
 
-      - name: Verify Macrobenchmark Module Compilation
+      - name: Verify Macrobenchmark Target & Test Module Compilation
         working-directory: ${{ steps.locate.outputs.project_dir }}
         run: |
           if [ -f "./gradlew" ]; then
-            ./gradlew :benchmark:assembleBenchmark --stacktrace
+            ./gradlew :app:assembleBenchmark :benchmark:assembleBenchmark --stacktrace
           else
-            gradle :benchmark:assembleBenchmark --stacktrace
+            gradle :app:assembleBenchmark :benchmark:assembleBenchmark --stacktrace
           fi
 
       - name: Build Debug APK
@@ -114,6 +114,25 @@ jobs:
           fi
           mkdir -p dist
           cp "$UNSIGNED_APK" dist/DotLauncher-release-unsigned.apk
+
+      - name: Verify Benchmark Profileable Manifest & Baseline Profile Packaging
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          BENCH_MANIFEST="app/build/intermediates/merged_manifests/benchmark/processBenchmarkManifest/AndroidManifest.xml"
+          RELEASE_MANIFEST="app/build/intermediates/merged_manifests/release/processReleaseManifest/AndroidManifest.xml"
+          DEBUG_MANIFEST="app/build/intermediates/merged_manifests/debug/processDebugManifest/AndroidManifest.xml"
+
+          grep -q 'profileable' "$BENCH_MANIFEST" && grep -q 'android:shell="true"' "$BENCH_MANIFEST"
+          ! grep -q 'profileable' "$RELEASE_MANIFEST"
+          ! grep -q 'profileable' "$DEBUG_MANIFEST"
+          ! grep -q 'android:stateNotNeeded="true"' "$RELEASE_MANIFEST"
+
+          if [ -f "app/src/main/baseline-prof.txt" ]; then
+            unzip -l dist/DotLauncher-release-unsigned.apk | grep -q "assets/dexopt/baseline.prof"
+            echo "Verified generated Baseline Profile is bundled in Release APK."
+          else
+            echo "Note: app/src/main/baseline-prof.txt is not committed yet (physical device generation pending); androidx.profileinstaller wiring is verified."
+          fi
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4

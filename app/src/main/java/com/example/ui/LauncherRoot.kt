@@ -40,6 +40,7 @@ import com.example.model.HomeGestureSlot
 import com.example.model.LauncherScreen
 import com.example.model.LauncherUiState
 import com.example.ui.components.AppActionSheet
+import com.example.ui.components.DockOverflowDialog
 import com.example.ui.components.FolderOverlayDialog
 import com.example.ui.components.IconPackPickerDialog
 import com.example.ui.components.PageManagerSheet
@@ -74,6 +75,9 @@ fun LauncherRoot(
     val folderActionError by viewModel.folderActionError.collectAsStateWithLifecycle()
     val showPageManager by viewModel.showPageManagerSheet.collectAsStateWithLifecycle()
     val showIconPackDialog by viewModel.showIconPackDialog.collectAsStateWithLifecycle()
+    val showDockOverflowDialog by viewModel.showDockOverflowDialog.collectAsStateWithLifecycle()
+    val pendingDockCleanupComponents by viewModel.pendingDockCleanupComponents.collectAsStateWithLifecycle()
+    val dockReconciliationError by viewModel.dockReconciliationError.collectAsStateWithLifecycle()
     val installedIconPacks by viewModel.installedIconPacks.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
@@ -108,6 +112,7 @@ fun LauncherRoot(
     val wallpaperFailedMsg = stringResource(R.string.error_wallpaper_failed)
     val notifFallbackNotice = stringResource(R.string.notice_notification_fallback)
     val notifErrorMsg = stringResource(R.string.error_notifications_failed)
+    val dockTransferFailedMsg = stringResource(R.string.dock_transfer_failed_notice)
     val resetDoneMsg = stringResource(R.string.settings_reset_done)
 
     val homeApps = remember(uiState.allApps, uiState.preferences.homePinnedComponents) {
@@ -258,10 +263,25 @@ fun LauncherRoot(
                         onRequestDefaultLauncher = onRequestDefaultLauncher,
                         onDismissDefaultBanner = viewModel::dismissDefaultLauncherBanner,
                         onSetHomeColumns = viewModel::setHomeColumns,
-                        onSetDockSlotCount = viewModel::setDockSlotCount,
+                        onSetDockSlotCount = { count ->
+                            viewModel.setDockSlotCount(count) { overflow, visible ->
+                                context.getString(
+                                    R.string.dock_overflow_capacity_reduced_notice,
+                                    overflow,
+                                    visible
+                                )
+                            }
+                        },
                         onMoveDockAppByDelta = viewModel::moveDockByDelta,
                         onRemoveFromDock = { app ->
-                            viewModel.togglePinToDock(app, dockFullMsg)
+                            viewModel.togglePinToDock(app, dockFullMsg, dockTransferFailedMsg)
+                        },
+                        onOpenDockOverflow = viewModel::openDockOverflowDialog,
+                        suppressedHomeComponentKeys = pendingDockCleanupComponents,
+                        showDockReconciliationBanner = dockReconciliationError &&
+                            pendingDockCleanupComponents.isNotEmpty(),
+                        onRetryDockReconciliation = {
+                            viewModel.retryPendingDockReconciliation(dockTransferFailedMsg)
                         },
                         onSetShowClock = viewModel::setShowClock,
                         onSetShowDate = viewModel::setShowDate,
@@ -367,7 +387,18 @@ fun LauncherRoot(
                         onSetMonochromeIcons = viewModel::setMonochromeIcons,
                         onSetShowIconLabels = viewModel::setShowIconLabels,
                         onSetHomeColumns = viewModel::setHomeColumns,
-                        onSetDockSlotCount = viewModel::setDockSlotCount,
+                        onSetDockSlotCount = { count ->
+                            viewModel.setDockSlotCount(count) { overflow, visible ->
+                                context.getString(
+                                    R.string.dock_overflow_capacity_reduced_notice,
+                                    overflow,
+                                    visible
+                                )
+                            }
+                        },
+                        dockOverflowCount = (dockApps.size - uiState.preferences.dockSlotCount)
+                            .coerceAtLeast(0),
+                        onOpenDockOverflow = viewModel::openDockOverflowDialog,
                         onSetDrawerLayout = viewModel::setDrawerLayout,
                         onSetDrawerColumns = viewModel::setDrawerColumns,
                         onSetIconSize = viewModel::setIconSize,
@@ -508,6 +539,38 @@ fun LauncherRoot(
             )
         }
 
+        // Dock Overflow Management Dialog
+        if (showDockOverflowDialog) {
+            DockOverflowDialog(
+                dockApps = dockApps,
+                visibleSlotCount = uiState.preferences.dockSlotCount,
+                getCachedIcon = viewModel::getCachedIcon,
+                loadIcon = viewModel::loadIcon,
+                monochromeIcons = uiState.preferences.monochromeIcons,
+                iconPackKey = uiState.preferences.selectedIconPackPackage,
+                onLaunchApp = { app ->
+                    viewModel.launchApp(app) { label ->
+                        context.getString(R.string.error_launch_failed, label)
+                    }
+                },
+                onMoveByDelta = viewModel::moveDockByDelta,
+                onMoveToHome = { app ->
+                    viewModel.moveDockAppToHome(
+                        app = app,
+                        homeFullMessage = homeFullMsg,
+                        movedMessage = context.getString(
+                            R.string.dock_overflow_moved_to_home,
+                            app.label
+                        )
+                    )
+                },
+                onRemoveFromDock = { app ->
+                    viewModel.togglePinToDock(app, dockFullMsg, dockTransferFailedMsg)
+                },
+                onDismiss = viewModel::dismissDockOverflowDialog
+            )
+        }
+
         // App Long-Press Context Action Sheet
         val contextApp = uiState.activeContextMenuApp
         if (contextApp != null) {
@@ -573,7 +636,7 @@ fun LauncherRoot(
                 },
                 onToggleDockPin = {
                     viewModel.dismissAppContextMenu()
-                    viewModel.togglePinToDock(contextApp, dockFullMsg)
+                    viewModel.togglePinToDock(contextApp, dockFullMsg, dockTransferFailedMsg)
                 },
                 isDrawerFavorite = contextApp.componentKey in uiState.preferences.favoriteDrawerComponents,
                 onToggleDrawerFavorite = {

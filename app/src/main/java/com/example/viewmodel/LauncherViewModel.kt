@@ -118,6 +118,16 @@ class LauncherViewModel(
     private val _showIconPackDialog = MutableStateFlow(false)
     val showIconPackDialog: StateFlow<Boolean> = _showIconPackDialog.asStateFlow()
 
+    private val _showDockOverflowDialog = MutableStateFlow(false)
+    val showDockOverflowDialog: StateFlow<Boolean> = _showDockOverflowDialog.asStateFlow()
+
+    private val _pendingDockCleanupComponents = MutableStateFlow<Set<String>>(emptySet())
+    val pendingDockCleanupComponents: StateFlow<Set<String>> =
+        _pendingDockCleanupComponents.asStateFlow()
+
+    private val _dockReconciliationError = MutableStateFlow(false)
+    val dockReconciliationError: StateFlow<Boolean> = _dockReconciliationError.asStateFlow()
+
     private val _startupRecoveryState = MutableStateFlow<StartupRecoveryState>(
         if (workspaceRepository == null) StartupRecoveryState.Ready else StartupRecoveryState.Checking
     )
@@ -125,6 +135,7 @@ class LauncherViewModel(
 
     private val recoveryMutex = Mutex()
     private val startupInitMutex = Mutex()
+    private val dockTransferMutex = Mutex()
     private var unregisterPackageCallback: (() -> Unit)? = null
     private var loadAppsJob: Job? = null
     private var packageRefreshDebounceJob: Job? = null
@@ -141,8 +152,20 @@ class LauncherViewModel(
         refreshNotificationAccessStatus()
         runStartupRestoreRecovery(isRetry = false)
         observePreferences()
+        observePendingDockCleanups()
         observeWorkspace()
         refreshInstalledApps(showLoadingIfEmpty = true)
+    }
+
+    private fun observePendingDockCleanups() {
+        viewModelScope.launch {
+            preferencesRepository.pendingDockCleanupFlow.collect { pending ->
+                _pendingDockCleanupComponents.value = pending
+                if (pending.isEmpty()) {
+                    _dockReconciliationError.value = false
+                }
+            }
+        }
     }
 
     /**
@@ -310,6 +333,7 @@ class LauncherViewModel(
                         preferencesRepository.setActiveHomePageId(firstPageId)
                     }
                 }
+                reconcilePendingDockCleanupsLocked(showErrorOnFailure = false, errorMessage = "")
             }
         }
     }
@@ -348,7 +372,7 @@ class LauncherViewModel(
         unregisterPackageCallback = null
     }
 
-    private fun handlePackageUninstalled(packageName: String) {
+    internal fun handlePackageUninstalled(packageName: String) {
         if (!isStartupRecoveryCompleted) return
         viewModelScope.launch(ioDispatcher) {
             if (!isStartupRecoveryCompleted) return@launch
@@ -366,6 +390,32 @@ class LauncherViewModel(
             }
             if (filteredFavorites.size != currentPrefs.favoriteDrawerComponents.size) {
                 preferencesRepository.saveFavoriteDrawerComponents(filteredFavorites)
+            }
+            dockTransferMutex.withLock {
+                val latestPrefs = try {
+                    preferencesRepository.readCurrentPreferences()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    currentPrefs
+                }
+                val filteredDock = latestPrefs.dockComponents.filterNot {
+                    it.startsWith(prefix) || it == packageName
+                }
+                if (filteredDock.size != latestPrefs.dockComponents.size) {
+                    runCatching { preferencesRepository.saveDockComponents(filteredDock) }
+                }
+                val pending = runCatching {
+                    preferencesRepository.readPendingDockCleanupComponents()
+                }.getOrDefault(emptySet())
+                val matchingPending = pending.filter {
+                    it.startsWith(prefix) || it == packageName
+                }.toSet()
+                if (matchingPending.isNotEmpty()) {
+                    runCatching {
+                        preferencesRepository.clearPendingDockCleanupComponents(matchingPending)
+                    }
+                }
             }
             if (currentPrefs.swipeUpAppComponent?.startsWith(prefix) == true) {
                 preferencesRepository.setGestureAppComponent(HomeGestureSlot.SWIPE_UP, null)
@@ -563,6 +613,7 @@ class LauncherViewModel(
         _folderActionError.value = null
         _showPageManagerSheet.value = false
         _showIconPackDialog.value = false
+        _showDockOverflowDialog.value = false
         _uiState.update {
             it.copy(
                 currentScreen = LauncherScreen.HOME,
@@ -578,6 +629,7 @@ class LauncherViewModel(
     fun openDrawer(focusSearch: Boolean = false) {
         _openFolderId.value = null
         _showPageManagerSheet.value = false
+        _showDockOverflowDialog.value = false
         _uiState.update {
             it.copy(
                 currentScreen = LauncherScreen.DRAWER,
@@ -595,6 +647,7 @@ class LauncherViewModel(
         refreshIconPacks()
         _openFolderId.value = null
         _showPageManagerSheet.value = false
+        _showDockOverflowDialog.value = false
         _uiState.update {
             it.copy(
                 currentScreen = LauncherScreen.SETTINGS,
@@ -630,6 +683,10 @@ class LauncherViewModel(
     fun handleBackNavigation(): Boolean {
         val state = _uiState.value
         return when {
+            _showDockOverflowDialog.value -> {
+                _showDockOverflowDialog.value = false
+                true
+            }
             _showIconPackDialog.value -> {
                 _showIconPackDialog.value = false
                 true
@@ -893,6 +950,15 @@ class LauncherViewModel(
 
     fun dismissPageManager() {
         _showPageManagerSheet.value = false
+    }
+
+    fun openDockOverflowDialog() {
+        _uiState.update { it.copy(showHomeCustomizeSheet = false) }
+        _showDockOverflowDialog.value = true
+    }
+
+    fun dismissDockOverflowDialog() {
+        _showDockOverflowDialog.value = false
     }
 
     fun openFolder(folderId: Long) {
@@ -1281,7 +1347,7 @@ class LauncherViewModel(
     }
 
     // Backup & Restore (SAF)
-    suspend fun buildBackupJson(appVersion: String = "2.0.0"): String {
+    suspend fun buildBackupJson(appVersion: String = "2.0.1"): String {
         val snapshot = workspaceRepository?.getSnapshot() ?: _workspace.value
         return LauncherBackupManager.exportToJson(
             preferences = _uiState.value.preferences,
@@ -1376,34 +1442,242 @@ class LauncherViewModel(
         }
     }
 
-    fun togglePinToDock(app: AppInfo, fullMessage: String) {
+    fun togglePinToDock(
+        app: AppInfo,
+        fullMessage: String,
+        transferErrorMessage: String = ""
+    ) {
         if (!isStartupRecoveryCompleted) return
-        val prefs = _uiState.value.preferences
-        val current = prefs.dockComponents
-        val maxSlots = prefs.dockSlotCount.coerceIn(
-            LauncherUiState.MIN_DOCK_SLOTS,
-            LauncherUiState.MAX_CONFIGURABLE_DOCK_SLOTS
-        )
         val key = app.componentKey
         viewModelScope.launch {
-            if (!isStartupRecoveryCompleted) return@launch
-            if (key in current) {
-                preferencesRepository.saveDockComponents(current - key)
-            } else if (current.size >= maxSlots) {
-                showMessage(fullMessage)
-            } else {
-                // Prevent duplicates between Home/Folders and global Dock
-                workspaceRepository?.let { repo ->
-                    withContext(ioDispatcher) {
-                        repo.removeAppByComponent(key)
-                    }
+            dockTransferMutex.withLock {
+                if (!isStartupRecoveryCompleted) return@withLock
+                val latestPrefs = try {
+                    preferencesRepository.readCurrentPreferences()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    _uiState.value.preferences
                 }
-                preferencesRepository.saveDockComponents(current + key)
+                val current = latestPrefs.dockComponents
+                val maxSlots = latestPrefs.dockSlotCount.coerceIn(
+                    LauncherUiState.MIN_DOCK_SLOTS,
+                    LauncherUiState.MAX_CONFIGURABLE_DOCK_SLOTS
+                )
+
+                if (key in current) {
+                    try {
+                        preferencesRepository.removeDockComponentAndPendingCleanup(
+                            updatedDockComponents = current - key,
+                            removedComponentKey = key
+                        )
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        if (transferErrorMessage.isNotBlank()) showMessage(transferErrorMessage)
+                    }
+                    return@withLock
+                }
+
+                if (current.size >= maxSlots) {
+                    showMessage(fullMessage)
+                    return@withLock
+                }
+
+                val updatedDock = current + key
+                if (workspaceRepository == null) {
+                    // Legacy installation without Room workspace
+                    try {
+                        preferencesRepository.saveDockComponents(updatedDock)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        if (transferErrorMessage.isNotBlank()) showMessage(transferErrorMessage)
+                    }
+                    return@withLock
+                }
+
+                // Crash-safe two-phase Home-to-Dock transfer:
+                // Phase 1: Atomically commit Dock addition + durable pending Room-cleanup marker
+                // in DataStore BEFORE modifying Room. If DataStore fails, Room stays 100% intact.
+                try {
+                    preferencesRepository.commitDockAdditionWithPendingCleanup(
+                        dockComponents = updatedDock,
+                        componentKeyToCleanFromRoom = key
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    if (transferErrorMessage.isNotBlank()) showMessage(transferErrorMessage)
+                    return@withLock
+                }
+
+                // Phase 2: Reconcile pending Room cleanup idempotently and clear marker only
+                // after Room removal is verified.
+                reconcilePendingDockCleanupsLocked(
+                    showErrorOnFailure = true,
+                    errorMessage = transferErrorMessage
+                )
             }
         }
     }
 
-    fun setDockSlotCount(count: Int) {
+    /**
+     * Retries any pending Home-to-Dock Room workspace cleanup markers recorded in DataStore.
+     * Strictly obeys the startup backup recovery gate and is safe to invoke repeatedly.
+     */
+    fun retryPendingDockReconciliation(errorMessage: String = "") {
+        if (!isStartupRecoveryCompleted) return
+        viewModelScope.launch {
+            dockTransferMutex.withLock {
+                reconcilePendingDockCleanupsLocked(
+                    showErrorOnFailure = true,
+                    errorMessage = errorMessage
+                )
+            }
+        }
+    }
+
+    private suspend fun reconcilePendingDockCleanupsLocked(
+        showErrorOnFailure: Boolean,
+        errorMessage: String
+    ) {
+        if (!isStartupRecoveryCompleted) return
+        val repo = workspaceRepository ?: return
+        val pendingKeys = try {
+            preferencesRepository.readPendingDockCleanupComponents()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            _dockReconciliationError.value = true
+            return
+        }
+        if (pendingKeys.isEmpty()) {
+            _dockReconciliationError.value = false
+            return
+        }
+
+        val verifiedCleared = mutableSetOf<String>()
+        var anyFailed = false
+        for (componentKey in pendingKeys) {
+            val cleanedAndVerified = try {
+                withContext(ioDispatcher) {
+                    repo.removeAppByComponent(componentKey)
+                    val remainingPlaced = repo.getSnapshot().allPlacedComponentKeys()
+                    componentKey !in remainingPlaced
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                false
+            }
+
+            if (cleanedAndVerified) {
+                verifiedCleared.add(componentKey)
+            } else {
+                anyFailed = true
+            }
+        }
+
+        if (verifiedCleared.isNotEmpty()) {
+            try {
+                preferencesRepository.clearPendingDockCleanupComponents(verifiedCleared)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                anyFailed = true
+            }
+        }
+
+        _dockReconciliationError.value = anyFailed
+        if (anyFailed && showErrorOnFailure && errorMessage.isNotBlank()) {
+            showMessage(errorMessage)
+        }
+    }
+
+    /**
+     * Safely moves a pinned Dock app (including Dock overflow apps) back to the active Home page.
+     * Writes to Room FIRST and removes from Dock ONLY after Room confirms success so the app is
+     * never lost if the Home page is full or storage fails.
+     */
+    fun moveDockAppToHome(
+        app: AppInfo,
+        homeFullMessage: String,
+        movedMessage: String = ""
+    ) {
+        if (!isStartupRecoveryCompleted) return
+        val key = app.componentKey
+        viewModelScope.launch {
+            dockTransferMutex.withLock {
+                if (!isStartupRecoveryCompleted) return@withLock
+                val latestPrefs = try {
+                    preferencesRepository.readCurrentPreferences()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    _uiState.value.preferences
+                }
+                val currentDock = latestPrefs.dockComponents
+                if (key !in currentDock) return@withLock
+                val updatedDock = currentDock - key
+
+                val repo = workspaceRepository
+                if (repo != null) {
+                    val result = try {
+                        withContext(ioDispatcher) {
+                            val targetPageId = activePageId().takeIf { it > 0L }
+                                ?: repo.getSnapshot().pages.firstOrNull()?.id
+                                ?: repo.migrateLegacyHomeIfNeeded(emptyList(), updatedDock, "Home")
+                            repo.addAppToPage(
+                                pageId = targetPageId,
+                                componentKey = key,
+                                dockComponents = updatedDock.toSet()
+                            )
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        return@withLock
+                    }
+
+                    when (result) {
+                        WorkspaceResult.LimitReached -> {
+                            showMessage(homeFullMessage)
+                            return@withLock
+                        }
+                        WorkspaceResult.Success,
+                        WorkspaceResult.AlreadyPlaced -> {
+                            preferencesRepository.removeDockComponentAndPendingCleanup(
+                                updatedDockComponents = updatedDock,
+                                removedComponentKey = key
+                            )
+                            if (movedMessage.isNotBlank()) showMessage(movedMessage)
+                        }
+                        else -> Unit
+                    }
+                } else {
+                    val currentHome = latestPrefs.homePinnedComponents
+                    if (key !in currentHome && currentHome.size >= LauncherUiState.MAX_HOME_PINNED_APPS) {
+                        showMessage(homeFullMessage)
+                        return@withLock
+                    }
+                    if (key !in currentHome) {
+                        preferencesRepository.saveHomePinnedComponents(currentHome + key)
+                    }
+                    preferencesRepository.removeDockComponentAndPendingCleanup(
+                        updatedDockComponents = updatedDock,
+                        removedComponentKey = key
+                    )
+                    if (movedMessage.isNotBlank()) showMessage(movedMessage)
+                }
+            }
+        }
+    }
+
+    fun setDockSlotCount(
+        count: Int,
+        overflowNoticeTemplate: ((overflowCount: Int, visibleSlots: Int) -> String)? = null
+    ) {
         if (!isStartupRecoveryCompleted) return
         val clamped = count.coerceIn(
             LauncherUiState.MIN_DOCK_SLOTS,
@@ -1412,6 +1686,14 @@ class LauncherViewModel(
         viewModelScope.launch {
             if (!isStartupRecoveryCompleted) return@launch
             preferencesRepository.setDockSlotCount(clamped)
+            val pinnedCount = resolveOrderedApps(
+                _uiState.value.allApps,
+                _uiState.value.preferences.dockComponents
+            ).size.coerceAtLeast(_uiState.value.preferences.dockComponents.size)
+            val overflowCount = (pinnedCount - clamped).coerceAtLeast(0)
+            if (overflowCount > 0 && overflowNoticeTemplate != null) {
+                showMessage(overflowNoticeTemplate(overflowCount, clamped))
+            }
         }
     }
 
@@ -1677,6 +1959,8 @@ class LauncherViewModel(
             _openFolderId.value = null
             _showPageManagerSheet.value = false
             _showIconPackDialog.value = false
+            _showDockOverflowDialog.value = false
+            _dockReconciliationError.value = false
             _uiState.update {
                 it.copy(
                     isHomeEditMode = false,

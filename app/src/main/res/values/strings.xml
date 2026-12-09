@@ -133,9 +133,9 @@
     <string name="settings_auto_focus_subtitle">Open keyboard immediately when opening App Drawer</string>
     <string name="settings_swipe_down_title">Swipe down gesture</string>
     <string name="settings_swipe_down_search">Search</string>
-    <string name="settings_swipe_down_notifications">Notif</string>
+    <string name="settings_swipe_down_notifications">Notif settings</string>
     <string name="settings_swipe_down_off">Off</string>
-    <string name="settings_swipe_down_note">Android 12-15 restricts direct notification shade expansion without Accessibility permissions; Notif opens system notification controls.</string>
+    <string name="settings_swipe_down_note">Notification settings opens Android’s system notification settings screen (third-party launchers cannot directly pull down the notification shade without Accessibility permissions).</string>
 
     <string name="settings_animations_title">Animation level</string>
     <string name="settings_anim_standard">Smooth</string>
@@ -171,8 +171,8 @@
     <string name="error_uninstall_failed">Unable to request uninstall</string>
     <string name="error_home_settings_failed">Unable to open Home Settings</string>
     <string name="error_wallpaper_failed">Unable to open Wallpaper Picker</string>
-    <string name="error_notifications_failed">Swipe from top edge for notifications</string>
-    <string name="notice_notification_fallback">Opening notification settings (Android 12+ restricts direct shade expansion)</string>
+    <string name="error_notifications_failed">Unable to open notification settings; swipe from the top edge for the notification shade</string>
+    <string name="notice_notification_fallback">Opening Android notification settings</string>
 
     <!-- v1.5.0 Multi-Page Home & Folders -->
     <string name="notification_listener_service_label">Dot Launcher Notification Dots</string>
@@ -298,7 +298,8 @@
     <string name="gesture_action_none">None</string>
     <string name="gesture_action_open_drawer">Open App Drawer</string>
     <string name="gesture_action_quick_search">Quick Search</string>
-    <string name="gesture_action_open_notifications">Notifications</string>
+    <string name="gesture_action_open_notifications">Notification settings</string>
+    <string name="gesture_action_open_notifications_note">Opens Android notification settings (does not expand the notification shade)</string>
     <string name="gesture_action_return_home">Return to first Home page</string>
     <string name="gesture_action_open_settings">Open Launcher Settings</string>
     <string name="gesture_action_open_customize">Customize Home</string>
@@ -319,4 +320,19 @@
     <string name="dock_move_later_cd">Move %1$s later in dock</string>
     <string name="dock_remove_cd">Remove %1$s from dock</string>
     <string name="widget_cycle_height_cd">Widget size %1$d by %2$d; tap to change height</string>
+
+    <!-- v2.0.1 Hardening: Dock Overflow & Crash-Safe Transfer -->
+    <string name="dock_overflow_button_label">+%1$d in Dock overflow</string>
+    <string name="dock_overflow_button_cd">Manage %1$d overflow apps in Dock</string>
+    <string name="dock_overflow_dialog_title">Dock Apps &amp; Overflow</string>
+    <string name="dock_overflow_dialog_subtitle">Showing %1$d of %2$d pinned apps on the Dock bar. Extra apps stay saved here in order.</string>
+    <string name="dock_overflow_badge">Overflow</string>
+    <string name="dock_visible_badge">Visible</string>
+    <string name="dock_overflow_move_to_home_cd">Move %1$s from dock to Home screen</string>
+    <string name="dock_overflow_moved_to_home">%1$s moved to Home screen</string>
+    <string name="dock_overflow_capacity_reduced_notice">%1$d pinned dock app(s) moved to Dock overflow (visible slots: %2$d). Nothing was deleted.</string>
+    <string name="dock_overflow_settings_manage">Manage Dock overflow (%1$d hidden)</string>
+    <string name="dock_transfer_failed_notice">Unable to update Dock right now; your Home layout was preserved</string>
+    <string name="dock_reconciliation_banner">Dock sync incomplete // Tap Retry to finish cleaning up moved app</string>
+    <string name="dock_reconciliation_retry">Retry</string>
 </resources>

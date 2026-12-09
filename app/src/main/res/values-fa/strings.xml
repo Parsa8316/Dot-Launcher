@@ -133,9 +133,9 @@
     <string name="settings_auto_focus_subtitle">باز شدن خودکار صفحه‌کلید هنگام ورود به کشوی برنامه‌ها</string>
     <string name="settings_swipe_down_title">ژست کشیدن به پایین</string>
     <string name="settings_swipe_down_search">جستجو</string>
-    <string name="settings_swipe_down_notifications">اعلان‌ها</string>
+    <string name="settings_swipe_down_notifications">تنظیمات اعلان</string>
     <string name="settings_swipe_down_off">خاموش</string>
-    <string name="settings_swipe_down_note">اندروید ۱۲ تا ۱۵ باز کردن مستقیم پنل اعلان را بدون مجوز دسترسی محدود می‌کند؛ گزینه اعلان تنظیمات اعلان سیستم را باز می‌کند.</string>
+    <string name="settings_swipe_down_note">گزینه تنظیمات اعلان‌ها صفحه تنظیمات اعلان سیستم اندروید را باز می‌کند (لانچرهای شخص ثالث بدون مجوز دسترسی‌پذیری نمی‌توانند نوار اعلان را مستقیماً پایین بکشند).</string>
 
     <string name="settings_animations_title">سطح انیمیشن</string>
     <string name="settings_anim_standard">روان</string>
@@ -171,8 +171,8 @@
     <string name="error_uninstall_failed">امکان درخواست حذف نصب وجود ندارد</string>
     <string name="error_home_settings_failed">امکان باز کردن تنظیمات صفحه خانه وجود ندارد</string>
     <string name="error_wallpaper_failed">امکان باز کردن انتخابگر تصویر زمینه وجود ندارد</string>
-    <string name="error_notifications_failed">برای دیدن اعلان‌ها از لبه بالا به پایین بکشید</string>
-    <string name="notice_notification_fallback">در حال باز کردن تنظیمات اعلان‌ها (اندروید ۱۲ به بالا باز کردن مستقیم را محدود می‌کند)</string>
+    <string name="error_notifications_failed">امکان باز کردن تنظیمات اعلان وجود ندارد؛ برای دیدن نوار اعلان از لبه بالا بکشید</string>
+    <string name="notice_notification_fallback">در حال باز کردن تنظیمات اعلان اندروید</string>
 
     <!-- نسخه ۱.۵.۰: صفحه‌های متعدد خانه و پوشه‌ها -->
     <string name="notification_listener_service_label">نقطه اعلان دات لانچر</string>
@@ -298,7 +298,8 @@
     <string name="gesture_action_none">هیچ‌کدام</string>
     <string name="gesture_action_open_drawer">باز کردن کشوی برنامه‌ها</string>
     <string name="gesture_action_quick_search">جستجوی سریع</string>
-    <string name="gesture_action_open_notifications">اعلان‌ها</string>
+    <string name="gesture_action_open_notifications">تنظیمات اعلان‌ها</string>
+    <string name="gesture_action_open_notifications_note">تنظیمات اعلان اندروید را باز می‌کند (نوار اعلان را مستقیماً باز نمی‌کند)</string>
     <string name="gesture_action_return_home">بازگشت به صفحه اول خانه</string>
     <string name="gesture_action_open_settings">باز کردن تنظیمات لانچر</string>
     <string name="gesture_action_open_customize">شخصی‌سازی صفحه خانه</string>
@@ -319,4 +320,19 @@
     <string name="dock_move_later_cd">انتقال %1$s به بعد در نوار پایین</string>
     <string name="dock_remove_cd">حذف %1$s از نوار پایین</string>
     <string name="widget_cycle_height_cd">اندازه ویجت %1$d در %2$d؛ برای تغییر ارتفاع ضربه بزنید</string>
+
+    <!-- نسخه ۲.۰.۱: سرریز نوار پایین و انتقال ایمن در برابر کرش -->
+    <string name="dock_overflow_button_label">+%1$d برنامه در سرریز نوار پایین</string>
+    <string name="dock_overflow_button_cd">مدیریت %1$d برنامه سرریز نوار پایین</string>
+    <string name="dock_overflow_dialog_title">برنامه‌های نوار پایین و سرریز</string>
+    <string name="dock_overflow_dialog_subtitle">نمایش %1$d از %2$d برنامه سنجاق‌شده در نوار پایین. برنامه‌های اضافی به ترتیب در اینجا حفظ می‌شوند.</string>
+    <string name="dock_overflow_badge">سرریز</string>
+    <string name="dock_visible_badge">نمایان</string>
+    <string name="dock_overflow_move_to_home_cd">انتقال %1$s از نوار پایین به صفحه خانه</string>
+    <string name="dock_overflow_moved_to_home">%1$s به صفحه خانه منتقل شد</string>
+    <string name="dock_overflow_capacity_reduced_notice">%1$d برنامه سنجاق‌شده به سرریز نوار پایین منتقل شد (جایگاه‌های نمایان: %2$d). هیچ برنامه‌ای حذف نشد.</string>
+    <string name="dock_overflow_settings_manage">مدیریت سرریز نوار پایین (%1$d پنهان)</string>
+    <string name="dock_transfer_failed_notice">به‌روزرسانی نوار پایین اکنون ممکن نیست؛ چیدمان صفحه خانه حفظ شد</string>
+    <string name="dock_reconciliation_banner">همگام‌سازی نوار پایین ناتمام است // برای پاک‌سازی برنامه منتقل‌شده روی تلاش دوباره بزنید</string>
+    <string name="dock_reconciliation_retry">تلاش دوباره</string>
 </resources>

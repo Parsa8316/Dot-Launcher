@@ -2,6 +2,35 @@
 
 All notable changes to **Dot Launcher** (`com.dotlauncher.app`) are documented in this file.
 
+## [2.0.1] - 2026-12-09 (`versionCode = 8`) — Critical Fixes & Engineering Hardening
+
+### Fixed & Hardened
+- **Widget Activity State Restoration & Unified Activity Result API:**
+  - Removed `android:stateNotNeeded="true"` from `.MainActivity` in `app/src/main/AndroidManifest.xml` so Android actually invokes `onSaveInstanceState()` / `onCreate(savedInstanceState)` across Activity recreation.
+  - Migrated widget configuration from deprecated `onActivityResult()` / `REQUEST_CONFIGURE_APPWIDGET` to AndroidX Activity Result API (`widgetConfigureLauncher` alongside `widgetBindPermissionLauncher`).
+  - Added explicit `PendingWidgetStage` (`AWAITING_BIND`, `AWAITING_CONFIGURE`), strict `PendingWidgetBindRequest.fromBundle()` validation, orphaned widget ID cleanup on malformed Bundles, and duplicate-callback / completed-ID protection in `WidgetFlowController`.
+- **Macrobenchmark `profileable` Manifest & Honest Baseline Profile Workflow:**
+  - Added `app/src/benchmark/AndroidManifest.xml` declaring `<profileable android:shell="true" tools:targetApi="q" />` exclusively for the non-debuggable `:app` `benchmark` build type (verified absent from `release` and `debug` merged manifests).
+  - Added `<queries><package android:name="com.dotlauncher.app" /></queries>` to `benchmark/src/main/AndroidManifest.xml`.
+  - Kept custom `app/src/main/baseline-prof.txt` unfabricated until generated on physical Android hardware.
+- **Conflict-Free Home Background Gestures:**
+  - Replaced dual `pointerInput` Home gesture handlers with a single `awaitEachGesture` pipeline coordinated by `HomeGestureCoordinator`, `PointerEventPass.Initial` child marking (`markHomeInteractiveChild`), and `NestedScrollConnection` scroll tracking, scoped exclusively to the middle `home_gesture_surface` (`enabled = !isHomeEditMode`).
+  - App tiles, folders, widgets, Dock tiles, page indicators, scrollable grids, horizontal page swipes, and Home Edit Mode never trigger unintended Home swipes or double-tap gestures; vertical swipes require clear vertical dominance (`abs(dy) > abs(dx) * 1.5f`) and fire at most once per gesture.
+- **Honest Notification Settings Gesture Labeling (EN + FA):**
+  - Updated English and Persian UI labels and helper explanations for `HomeGestureAction.OPEN_NOTIFICATIONS` to clearly state **Notification settings** (`تنظیمات اعلان‌ها`) and note that Android's system notification settings screen opens rather than pulling down the notification shade directly, while keeping enum names and v1/v2 backup compatibility unchanged.
+- **Safe Dock Capacity Reduction & Overflow Management:**
+  - Reducing Dock capacity (e.g., `6 -> 3`) preserves all pinned apps in exact order without silent truncation and emits a localized overflow notice.
+  - Added accessible **Dock Overflow** management (`DockOverflowDialog`, `dock_overflow_button`, Edit Mode Dock overflow list, Customize Home entry, and Settings entry) allowing users to launch, promote/reorder, move back to Home, or remove overflow apps — verified in English and Persian RTL at `1.5x` font scale.
+- **Crash-Safe Home-to-Dock Transfer & Startup Reconciliation:**
+  - Rewrote Home-to-Dock pinning as a crash-safe two-phase transfer (`dockTransferMutex`): Phase 1 atomically commits Dock placement + durable `PENDING_DOCK_ROOM_CLEANUP_COMPONENTS` marker in DataStore; Phase 2 cleans Room placement and clears the marker only after Room succeeds.
+  - Failures during DataStore write leave Room untouched (zero app loss); failures during Room cleanup or process death between phases hide duplicate Home rendering via `suppressedComponentKeys`, surface an inline `dock_reconciliation_banner` retry affordance, and reconcile idempotently on startup strictly **after** `StartupRecoveryState.Ready`.
+  - Uninstalled apps and Backup restores cleanly prune/clear pending cleanup markers.
+- **Regression Tests & CI Hardening:**
+  - Added `WidgetStateRestorationTest`, `HomeGesturePointerUiTest`, `DockHardeningAndTransferTest`, and `DockOverflowComposeUiTest`.
+  - Extended `.github/workflows/build-debug.yml` `build-and-test` job to assemble `:app:assembleBenchmark` and assert merged manifest invariants (`profileable` present only in `benchmark`, `stateNotNeeded` absent from all variants).
+
+---
+
 ## [2.0.0] - 2026-12-09 (`versionCode = 7`)
 
 ### Added

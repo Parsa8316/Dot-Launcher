@@ -77,6 +77,8 @@ class LauncherPreferencesRepository(
         val SELECTED_ICON_PACK = stringPreferencesKey("selected_icon_pack_pkg")
         val NOTIFICATION_DOTS_ENABLED = booleanPreferencesKey("notification_dots_enabled")
         val ACTIVE_HOME_PAGE_ID = longPreferencesKey("active_home_page_id")
+        val PENDING_DOCK_ROOM_CLEANUP_COMPONENTS =
+            stringSetPreferencesKey("pending_dock_room_cleanup_set")
     }
 
     val preferencesFlow: Flow<LauncherPreferences> = dataStore.data.map { prefs ->
@@ -150,11 +152,78 @@ class LauncherPreferencesRepository(
         }
     }
 
+    val pendingDockCleanupFlow: Flow<Set<String>> = dataStore.data.map { prefs ->
+        prefs[Keys.PENDING_DOCK_ROOM_CLEANUP_COMPONENTS]
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.toSet()
+            ?: emptySet()
+    }
+
+    suspend fun readPendingDockCleanupComponents(): Set<String> {
+        return pendingDockCleanupFlow.first()
+    }
+
     suspend fun saveDockComponents(components: List<String>) {
         val sanitized = sanitizeList(components, LauncherUiState.MAX_CONFIGURABLE_DOCK_SLOTS)
         dataStore.edit { prefs ->
             prefs[Keys.DOCK_COMPONENTS] = sanitized.joinToString(",")
             prefs[Keys.HAS_INITIALIZED_DEFAULTS] = true
+        }
+    }
+
+    /**
+     * Atomically commits the updated Dock list AND records [componentKeyToCleanFromRoom] as
+     * pending Room workspace cleanup in a single DataStore transaction BEFORE Room is modified.
+     *
+     * If DataStore fails, Room remains untouched (zero app loss). If the process dies after
+     * DataStore commits and before Room cleanup finishes, startup reconciliation removes the
+     * duplicate from Room once backup recovery is verified Ready.
+     */
+    suspend fun commitDockAdditionWithPendingCleanup(
+        dockComponents: List<String>,
+        componentKeyToCleanFromRoom: String
+    ) {
+        val sanitized = sanitizeList(dockComponents, LauncherUiState.MAX_CONFIGURABLE_DOCK_SLOTS)
+        val cleanedKey = componentKeyToCleanFromRoom.trim()
+        dataStore.edit { prefs ->
+            prefs[Keys.DOCK_COMPONENTS] = sanitized.joinToString(",")
+            prefs[Keys.HAS_INITIALIZED_DEFAULTS] = true
+            if (cleanedKey.isNotEmpty()) {
+                val existing = prefs[Keys.PENDING_DOCK_ROOM_CLEANUP_COMPONENTS].orEmpty()
+                prefs[Keys.PENDING_DOCK_ROOM_CLEANUP_COMPONENTS] = existing + cleanedKey
+            }
+        }
+    }
+
+    suspend fun removeDockComponentAndPendingCleanup(
+        updatedDockComponents: List<String>,
+        removedComponentKey: String
+    ) {
+        val sanitized = sanitizeList(updatedDockComponents, LauncherUiState.MAX_CONFIGURABLE_DOCK_SLOTS)
+        val cleanedKey = removedComponentKey.trim()
+        dataStore.edit { prefs ->
+            prefs[Keys.DOCK_COMPONENTS] = sanitized.joinToString(",")
+            prefs[Keys.HAS_INITIALIZED_DEFAULTS] = true
+            val remaining = prefs[Keys.PENDING_DOCK_ROOM_CLEANUP_COMPONENTS].orEmpty() - cleanedKey
+            if (remaining.isEmpty()) {
+                prefs.remove(Keys.PENDING_DOCK_ROOM_CLEANUP_COMPONENTS)
+            } else {
+                prefs[Keys.PENDING_DOCK_ROOM_CLEANUP_COMPONENTS] = remaining
+            }
+        }
+    }
+
+    suspend fun clearPendingDockCleanupComponents(componentKeys: Set<String>) {
+        if (componentKeys.isEmpty()) return
+        dataStore.edit { prefs ->
+            val existing = prefs[Keys.PENDING_DOCK_ROOM_CLEANUP_COMPONENTS].orEmpty()
+            val remaining = existing - componentKeys
+            if (remaining.isEmpty()) {
+                prefs.remove(Keys.PENDING_DOCK_ROOM_CLEANUP_COMPONENTS)
+            } else {
+                prefs[Keys.PENDING_DOCK_ROOM_CLEANUP_COMPONENTS] = remaining
+            }
         }
     }
 
@@ -356,6 +425,7 @@ class LauncherPreferencesRepository(
             }
             prefs[Keys.NOTIFICATION_DOTS_ENABLED] = restored.notificationDotsEnabled
             prefs[Keys.ACTIVE_HOME_PAGE_ID] = firstPageId
+            prefs.remove(Keys.PENDING_DOCK_ROOM_CLEANUP_COMPONENTS)
         }
     }
 

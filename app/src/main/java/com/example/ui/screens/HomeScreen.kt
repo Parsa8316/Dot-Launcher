@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -68,6 +69,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -99,8 +101,11 @@ import com.example.ui.components.DotPatternDivider
 import com.example.ui.components.DotSegmentedSelector
 import com.example.ui.components.DotToggleRow
 import com.example.ui.components.LauncherAppTile
+import com.example.ui.components.LocalHomeGestureCoordinator
 import com.example.ui.components.MultiPageHomeWorkspace
+import com.example.ui.components.ProvideHomeGestureCoordinator
 import com.example.ui.components.launcherHomeGestures
+import com.example.ui.components.markHomeInteractiveChild
 import com.example.ui.components.toBadgeDp
 import com.example.widgets.WidgetHostBridge
 import kotlin.math.roundToInt
@@ -150,7 +155,11 @@ fun HomeScreen(
     onDoubleTapHome: (() -> Unit)? = null,
     onSetDockSlotCount: (Int) -> Unit = {},
     onMoveDockAppByDelta: (String, Int) -> Unit = { _, _ -> },
-    onRemoveFromDock: (AppInfo) -> Unit = {}
+    onRemoveFromDock: (AppInfo) -> Unit = {},
+    onOpenDockOverflow: () -> Unit = {},
+    suppressedHomeComponentKeys: Set<String> = emptySet(),
+    showDockReconciliationBanner: Boolean = false,
+    onRetryDockReconciliation: () -> Unit = {}
 ) {
     val prefs = uiState.preferences
     val density = LocalDensity.current
@@ -161,6 +170,14 @@ fun HomeScreen(
         uiState.allApps.associateBy { it.componentKey }
     }
     val useMultiPageWorkspace = workspace.isLoaded && workspace.pages.isNotEmpty()
+    val filteredLegacyHomeApps = remember(homeApps, suppressedHomeComponentKeys) {
+        if (suppressedHomeComponentKeys.isEmpty()) {
+            homeApps
+        } else {
+            homeApps.filterNot { it.componentKey in suppressedHomeComponentKeys }
+        }
+    }
+    val dockOverflowCount = (dockApps.size - prefs.dockSlotCount).coerceAtLeast(0)
 
     val rootBackground = if (prefs.showSystemWallpaper) {
         MaterialTheme.colorScheme.background.copy(alpha = 0.28f)
@@ -172,17 +189,6 @@ fun HomeScreen(
         modifier = modifier
             .fillMaxSize()
             .background(rootBackground)
-            .launcherHomeGestures(
-                swipeThresholdPx = swipeThresholdPx,
-                onSwipeUp = onSwipeUp,
-                onSwipeDown = onSwipeDown,
-                onLongPressHome = onOpenCustomize,
-                onDoubleTapHome = if (prefs.doubleTapAction != HomeGestureAction.NONE) {
-                    onDoubleTapHome
-                } else {
-                    null
-                }
-            )
             .statusBarsPadding()
             .navigationBarsPadding()
             .testTag("home_screen")
@@ -223,166 +229,200 @@ fun HomeScreen(
                 EditModeBanner(onDone = { onSetEditMode(false) })
             }
 
-            if (isWideLayout) {
-                Row(
+            // Non-blocking Dock Transfer Reconciliation Retry Banner
+            if (showDockReconciliationBanner) {
+                Spacer(modifier = Modifier.height(8.dp))
+                DockReconciliationBanner(onRetry = onRetryDockReconciliation)
+            }
+
+            // Isolated Home Gesture Surface: wraps ONLY the central Home workspace area,
+            // keeping TopBar, banners, and FavoritesDock physically outside gesture capture
+            // and disabling Home gestures completely while Edit Mode is active.
+            ProvideHomeGestureCoordinator { gestureCoordinator ->
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(28.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .launcherHomeGestures(
+                            swipeThresholdPx = swipeThresholdPx,
+                            onSwipeUp = onSwipeUp,
+                            onSwipeDown = onSwipeDown,
+                            onLongPressHome = onOpenCustomize,
+                            onDoubleTapHome = if (prefs.doubleTapAction != HomeGestureAction.NONE) {
+                                onDoubleTapHome
+                            } else {
+                                null
+                            },
+                            enabled = !uiState.isHomeEditMode,
+                            coordinator = gestureCoordinator
+                        )
+                        .testTag("home_gesture_surface")
                 ) {
-                    if (prefs.showClock) {
-                        Box(
+                    if (isWideLayout) {
+                        Row(
                             modifier = Modifier
-                                .weight(0.42f)
-                                .fillMaxHeight(),
-                            contentAlignment = Alignment.CenterStart
+                                .fillMaxSize()
+                                .padding(vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(28.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            DotClockWidget(
-                                clock = uiState.clock,
-                                use24Hour = prefs.use24HourClock,
-                                compact = isCompactClockSpace,
-                                onClick = onClockTap
-                            )
+                            if (prefs.showClock) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(0.42f)
+                                        .fillMaxHeight(),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    DotClockWidget(
+                                        clock = uiState.clock,
+                                        use24Hour = prefs.use24HourClock,
+                                        compact = isCompactClockSpace,
+                                        onClick = onClockTap
+                                    )
+                                }
+                            }
+
+                            if (useMultiPageWorkspace) {
+                                MultiPageHomeWorkspace(
+                                    pages = workspace.pages,
+                                    activePageId = prefs.activeHomePageId,
+                                    allAppsByComponent = allAppsByComponent,
+                                    columns = prefs.homeColumns,
+                                    iconSizeDp = iconSizeDp,
+                                    showLabels = prefs.showIconLabels,
+                                    monochromeIcons = prefs.monochromeIcons,
+                                    iconPackKey = prefs.selectedIconPackPackage,
+                                    notificationDotCounts = notificationDotCounts,
+                                    isEditMode = uiState.isHomeEditMode,
+                                    widgetHostBridge = widgetHostBridge,
+                                    getCachedIcon = getCachedIcon,
+                                    loadIcon = loadIcon,
+                                    onActivePageChanged = onActivePageChanged,
+                                    onOpenPageManager = onOpenPageManager,
+                                    onAppTap = onAppTap,
+                                    onAppLongPress = onAppLongPress,
+                                    onFolderTap = onFolderTap,
+                                    onReorderPageItems = onReorderWorkspacePageItems,
+                                    onMoveItemByDelta = onMoveWorkspaceItemByDelta,
+                                    onMergeIntoFolder = onMergeIntoFolder,
+                                    onRemoveWorkspaceItem = onRemoveWorkspaceItem,
+                                    onResizeWidget = onResizeWidget,
+                                    onRebindWidget = onRebindWidget,
+                                    onAddAppClick = onOpenDrawer,
+                                    onCreateEmptyFolder = onCreateEmptyFolder,
+                                    onAddWidgetClick = onOpenWidgetPicker,
+                                    suppressedComponentKeys = suppressedHomeComponentKeys,
+                                    modifier = Modifier
+                                        .weight(if (prefs.showClock) 0.58f else 1f)
+                                        .fillMaxHeight()
+                                )
+                            } else {
+                                HomePinnedGrid(
+                                    homeApps = filteredLegacyHomeApps,
+                                    columns = prefs.homeColumns,
+                                    iconSizeDp = iconSizeDp,
+                                    showLabels = prefs.showIconLabels,
+                                    monochromeIcons = prefs.monochromeIcons,
+                                    iconPackKey = prefs.selectedIconPackPackage,
+                                    notificationDotCounts = notificationDotCounts,
+                                    isEditMode = uiState.isHomeEditMode,
+                                    gridState = gridState,
+                                    getCachedIcon = getCachedIcon,
+                                    loadIcon = loadIcon,
+                                    onAppTap = onAppTap,
+                                    onAppLongPress = onAppLongPress,
+                                    onReorder = onReorderHomeApps,
+                                    onRemoveFromHome = onRemoveFromHome,
+                                    onAddAppClick = onOpenDrawer,
+                                    modifier = Modifier
+                                        .weight(if (prefs.showClock) 0.58f else 1f)
+                                        .fillMaxHeight()
+                                )
+                            }
+                        }
+                    } else {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            if (prefs.showClock) {
+                                Spacer(modifier = Modifier.height(18.dp))
+                                DotClockWidget(
+                                    clock = uiState.clock,
+                                    use24Hour = prefs.use24HourClock,
+                                    compact = isCompactClockSpace,
+                                    onClick = onClockTap
+                                )
+                                Spacer(modifier = Modifier.height(14.dp))
+                                DotPatternDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            }
+
+                            Spacer(modifier = Modifier.height(14.dp))
+
+                            if (useMultiPageWorkspace) {
+                                MultiPageHomeWorkspace(
+                                    pages = workspace.pages,
+                                    activePageId = prefs.activeHomePageId,
+                                    allAppsByComponent = allAppsByComponent,
+                                    columns = prefs.homeColumns,
+                                    iconSizeDp = iconSizeDp,
+                                    showLabels = prefs.showIconLabels,
+                                    monochromeIcons = prefs.monochromeIcons,
+                                    iconPackKey = prefs.selectedIconPackPackage,
+                                    notificationDotCounts = notificationDotCounts,
+                                    isEditMode = uiState.isHomeEditMode,
+                                    widgetHostBridge = widgetHostBridge,
+                                    getCachedIcon = getCachedIcon,
+                                    loadIcon = loadIcon,
+                                    onActivePageChanged = onActivePageChanged,
+                                    onOpenPageManager = onOpenPageManager,
+                                    onAppTap = onAppTap,
+                                    onAppLongPress = onAppLongPress,
+                                    onFolderTap = onFolderTap,
+                                    onReorderPageItems = onReorderWorkspacePageItems,
+                                    onMoveItemByDelta = onMoveWorkspaceItemByDelta,
+                                    onMergeIntoFolder = onMergeIntoFolder,
+                                    onRemoveWorkspaceItem = onRemoveWorkspaceItem,
+                                    onResizeWidget = onResizeWidget,
+                                    onRebindWidget = onRebindWidget,
+                                    onAddAppClick = onOpenDrawer,
+                                    onCreateEmptyFolder = onCreateEmptyFolder,
+                                    onAddWidgetClick = onOpenWidgetPicker,
+                                    suppressedComponentKeys = suppressedHomeComponentKeys,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                )
+                            } else {
+                                HomePinnedGrid(
+                                    homeApps = filteredLegacyHomeApps,
+                                    columns = prefs.homeColumns,
+                                    iconSizeDp = iconSizeDp,
+                                    showLabels = prefs.showIconLabels,
+                                    monochromeIcons = prefs.monochromeIcons,
+                                    iconPackKey = prefs.selectedIconPackPackage,
+                                    notificationDotCounts = notificationDotCounts,
+                                    isEditMode = uiState.isHomeEditMode,
+                                    gridState = gridState,
+                                    getCachedIcon = getCachedIcon,
+                                    loadIcon = loadIcon,
+                                    onAppTap = onAppTap,
+                                    onAppLongPress = onAppLongPress,
+                                    onReorder = onReorderHomeApps,
+                                    onRemoveFromHome = onRemoveFromHome,
+                                    onAddAppClick = onOpenDrawer,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                )
+                            }
                         }
                     }
-
-                    if (useMultiPageWorkspace) {
-                        MultiPageHomeWorkspace(
-                            pages = workspace.pages,
-                            activePageId = prefs.activeHomePageId,
-                            allAppsByComponent = allAppsByComponent,
-                            columns = prefs.homeColumns,
-                            iconSizeDp = iconSizeDp,
-                            showLabels = prefs.showIconLabels,
-                            monochromeIcons = prefs.monochromeIcons,
-                            iconPackKey = prefs.selectedIconPackPackage,
-                            notificationDotCounts = notificationDotCounts,
-                            isEditMode = uiState.isHomeEditMode,
-                            widgetHostBridge = widgetHostBridge,
-                            getCachedIcon = getCachedIcon,
-                            loadIcon = loadIcon,
-                            onActivePageChanged = onActivePageChanged,
-                            onOpenPageManager = onOpenPageManager,
-                            onAppTap = onAppTap,
-                            onAppLongPress = onAppLongPress,
-                            onFolderTap = onFolderTap,
-                            onReorderPageItems = onReorderWorkspacePageItems,
-                            onMoveItemByDelta = onMoveWorkspaceItemByDelta,
-                            onMergeIntoFolder = onMergeIntoFolder,
-                            onRemoveWorkspaceItem = onRemoveWorkspaceItem,
-                            onResizeWidget = onResizeWidget,
-                            onRebindWidget = onRebindWidget,
-                            onAddAppClick = onOpenDrawer,
-                            onCreateEmptyFolder = onCreateEmptyFolder,
-                            onAddWidgetClick = onOpenWidgetPicker,
-                            modifier = Modifier
-                                .weight(if (prefs.showClock) 0.58f else 1f)
-                                .fillMaxHeight()
-                        )
-                    } else {
-                        HomePinnedGrid(
-                            homeApps = homeApps,
-                            columns = prefs.homeColumns,
-                            iconSizeDp = iconSizeDp,
-                            showLabels = prefs.showIconLabels,
-                            monochromeIcons = prefs.monochromeIcons,
-                            iconPackKey = prefs.selectedIconPackPackage,
-                            notificationDotCounts = notificationDotCounts,
-                            isEditMode = uiState.isHomeEditMode,
-                            gridState = gridState,
-                            getCachedIcon = getCachedIcon,
-                            loadIcon = loadIcon,
-                            onAppTap = onAppTap,
-                            onAppLongPress = onAppLongPress,
-                            onReorder = onReorderHomeApps,
-                            onRemoveFromHome = onRemoveFromHome,
-                            onAddAppClick = onOpenDrawer,
-                            modifier = Modifier
-                                .weight(if (prefs.showClock) 0.58f else 1f)
-                                .fillMaxHeight()
-                        )
-                    }
-                }
-            } else {
-                if (prefs.showClock) {
-                    Spacer(modifier = Modifier.height(18.dp))
-                    DotClockWidget(
-                        clock = uiState.clock,
-                        use24Hour = prefs.use24HourClock,
-                        compact = isCompactClockSpace,
-                        onClick = onClockTap
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    DotPatternDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                if (useMultiPageWorkspace) {
-                    MultiPageHomeWorkspace(
-                        pages = workspace.pages,
-                        activePageId = prefs.activeHomePageId,
-                        allAppsByComponent = allAppsByComponent,
-                        columns = prefs.homeColumns,
-                        iconSizeDp = iconSizeDp,
-                        showLabels = prefs.showIconLabels,
-                        monochromeIcons = prefs.monochromeIcons,
-                        iconPackKey = prefs.selectedIconPackPackage,
-                        notificationDotCounts = notificationDotCounts,
-                        isEditMode = uiState.isHomeEditMode,
-                        widgetHostBridge = widgetHostBridge,
-                        getCachedIcon = getCachedIcon,
-                        loadIcon = loadIcon,
-                        onActivePageChanged = onActivePageChanged,
-                        onOpenPageManager = onOpenPageManager,
-                        onAppTap = onAppTap,
-                        onAppLongPress = onAppLongPress,
-                        onFolderTap = onFolderTap,
-                        onReorderPageItems = onReorderWorkspacePageItems,
-                        onMoveItemByDelta = onMoveWorkspaceItemByDelta,
-                        onMergeIntoFolder = onMergeIntoFolder,
-                        onRemoveWorkspaceItem = onRemoveWorkspaceItem,
-                        onResizeWidget = onResizeWidget,
-                        onRebindWidget = onRebindWidget,
-                        onAddAppClick = onOpenDrawer,
-                        onCreateEmptyFolder = onCreateEmptyFolder,
-                        onAddWidgetClick = onOpenWidgetPicker,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                    )
-                } else {
-                    HomePinnedGrid(
-                        homeApps = homeApps,
-                        columns = prefs.homeColumns,
-                        iconSizeDp = iconSizeDp,
-                        showLabels = prefs.showIconLabels,
-                        monochromeIcons = prefs.monochromeIcons,
-                        iconPackKey = prefs.selectedIconPackPackage,
-                        notificationDotCounts = notificationDotCounts,
-                        isEditMode = uiState.isHomeEditMode,
-                        gridState = gridState,
-                        getCachedIcon = getCachedIcon,
-                        loadIcon = loadIcon,
-                        onAppTap = onAppTap,
-                        onAppLongPress = onAppLongPress,
-                        onReorder = onReorderHomeApps,
-                        onRemoveFromHome = onRemoveFromHome,
-                        onAddAppClick = onOpenDrawer,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                    )
                 }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Favorites Dock + Signature 3x3 Dot-Matrix App Drawer Trigger
+            // Favorites Dock + Accessible Overflow Trigger + 3x3 Dot-Matrix App Drawer Trigger
             FavoritesDock(
-                dockApps = dockApps.take(prefs.dockSlotCount),
+                allDockApps = dockApps,
                 maxDockSlots = prefs.dockSlotCount,
                 isEditMode = uiState.isHomeEditMode,
                 monochromeIcons = prefs.monochromeIcons,
@@ -394,6 +434,7 @@ fun HomeScreen(
                 onAppLongPress = onAppLongPress,
                 onMoveDockAppByDelta = onMoveDockAppByDelta,
                 onRemoveFromDock = onRemoveFromDock,
+                onOpenDockOverflow = onOpenDockOverflow,
                 onOpenDrawer = onOpenDrawer
             )
         }
@@ -402,6 +443,7 @@ fun HomeScreen(
     if (uiState.showHomeCustomizeSheet) {
         HomeCustomizeSheet(
             prefs = prefs,
+            dockOverflowCount = dockOverflowCount,
             onDismiss = onDismissCustomize,
             onRearrangeClick = { onSetEditMode(true) },
             onManagePagesClick = onOpenPageManager,
@@ -415,6 +457,7 @@ fun HomeScreen(
             },
             onSelectColumns = onSetHomeColumns,
             onSelectDockSlots = onSetDockSlotCount,
+            onManageDockOverflowClick = onOpenDockOverflow,
             onToggleClock = onSetShowClock,
             onToggleDate = onSetShowDate,
             onToggleWallpaper = onSetShowWallpaper,
@@ -652,6 +695,48 @@ private fun EditModeBanner(onDone: () -> Unit) {
 }
 
 @Composable
+private fun DockReconciliationBanner(onRetry: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("dock_reconciliation_banner")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = stringResource(R.string.dock_reconciliation_banner),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            OutlinedButton(
+                onClick = onRetry,
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("dock_reconciliation_retry_button")
+            ) {
+                Text(
+                    text = stringResource(R.string.dock_reconciliation_retry),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun DotClockWidget(
     clock: ClockState,
     use24Hour: Boolean,
@@ -673,6 +758,7 @@ private fun DotClockWidget(
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Row(
             modifier = Modifier
+                .markHomeInteractiveChild(blockSwipes = false)
                 .clip(RoundedCornerShape(16.dp))
                 .clickable(onClick = onClick)
                 .padding(vertical = 4.dp, horizontal = 4.dp)
@@ -738,6 +824,10 @@ private fun HomePinnedGrid(
     modifier: Modifier = Modifier
 ) {
     val haptics = LocalHapticFeedback.current
+    val gestureCoordinator = LocalHomeGestureCoordinator.current
+    val nestedScrollMod = gestureCoordinator?.nestedScrollConnection?.let {
+        Modifier.nestedScroll(it)
+    } ?: Modifier
     var draggedIndex by remember { mutableIntStateOf(-1) }
     var dragAccumulator by remember { mutableStateOf(Offset.Zero) }
     var selectedForSwapIndex by remember { mutableIntStateOf(-1) }
@@ -850,6 +940,7 @@ private fun HomePinnedGrid(
         columns = GridCells.Fixed(columns),
         state = gridState,
         modifier = modifier
+            .then(nestedScrollMod)
             .then(dragModifier)
             .testTag("home_app_grid"),
         contentPadding = PaddingValues(vertical = 4.dp),
@@ -938,7 +1029,7 @@ private fun HomePinnedGrid(
 
 @Composable
 private fun FavoritesDock(
-    dockApps: List<AppInfo>,
+    allDockApps: List<AppInfo>,
     maxDockSlots: Int,
     isEditMode: Boolean,
     monochromeIcons: Boolean,
@@ -950,20 +1041,60 @@ private fun FavoritesDock(
     onAppLongPress: (AppInfo) -> Unit,
     onMoveDockAppByDelta: (String, Int) -> Unit,
     onRemoveFromDock: (AppInfo) -> Unit,
+    onOpenDockOverflow: () -> Unit,
     onOpenDrawer: () -> Unit
 ) {
+    val visibleDockApps = remember(allDockApps, maxDockSlots) {
+        allDockApps.take(maxDockSlots)
+    }
+    val overflowCount = (allDockApps.size - maxDockSlots).coerceAtLeast(0)
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Text(
-            text = stringResource(R.string.home_swipe_up_hint),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        if (overflowCount > 0) {
+            val overflowCd = stringResource(R.string.dock_overflow_button_cd, overflowCount)
+            Surface(
+                onClick = onOpenDockOverflow,
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .semantics { contentDescription = overflowCd }
+                    .testTag("dock_overflow_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.secondary)
+                    )
+                    Text(
+                        text = stringResource(R.string.dock_overflow_button_label, overflowCount),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        } else {
+            Text(
+                text = stringResource(R.string.home_swipe_up_hint),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
 
         Surface(
             shape = RoundedCornerShape(22.dp),
@@ -986,7 +1117,7 @@ private fun FavoritesDock(
                         .padding(horizontal = 8.dp, vertical = 6.dp)
                 ) {
                     // Responsive dock icon sizing for 3..6 configured slots + drawer trigger
-                    val totalVisualSlots = (dockApps.size.coerceAtLeast(1) + 1)
+                    val totalVisualSlots = (visibleDockApps.size.coerceAtLeast(1) + 1)
                         .coerceAtMost(maxDockSlots + 1)
                     val perSlotDp = (maxWidth - 16.dp) / totalVisualSlots
                     val dockIconSize = (perSlotDp - 12.dp).coerceIn(36.dp, 48.dp)
@@ -996,7 +1127,7 @@ private fun FavoritesDock(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceEvenly
                     ) {
-                        dockApps.forEach { app ->
+                        visibleDockApps.forEach { app ->
                             LauncherAppTile(
                                 app = app,
                                 getCachedIcon = getCachedIcon,
@@ -1028,17 +1159,20 @@ private fun FavoritesDock(
                     }
                 }
 
-                // Edit-mode Dock reorder & remove controls with accessible >= 48dp targets
-                if (isEditMode && dockApps.isNotEmpty()) {
+                // Edit-mode Dock reorder & remove controls for ALL pinned apps (visible + overflow)
+                if (isEditMode && allDockApps.isNotEmpty()) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(max = 220.dp)
+                            .verticalScroll(rememberScrollState())
                             .padding(horizontal = 10.dp)
                             .padding(bottom = 8.dp)
                             .testTag("dock_edit_controls"),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        dockApps.forEachIndexed { index, app ->
+                        allDockApps.forEachIndexed { index, app ->
+                            val isOverflowItem = index >= maxDockSlots
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1048,14 +1182,24 @@ private fun FavoritesDock(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Text(
-                                    text = app.label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = app.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (isOverflowItem) {
+                                        Text(
+                                            text = stringResource(R.string.dock_overflow_badge),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.secondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                                 if (index > 0) {
                                     IconButton(
                                         onClick = { onMoveDockAppByDelta(app.componentKey, -1) },
@@ -1070,7 +1214,7 @@ private fun FavoritesDock(
                                         )
                                     }
                                 }
-                                if (index < dockApps.lastIndex) {
+                                if (index < allDockApps.lastIndex) {
                                     IconButton(
                                         onClick = { onMoveDockAppByDelta(app.componentKey, 1) },
                                         modifier = Modifier
@@ -1145,6 +1289,7 @@ private fun DotDrawerTriggerButton(onClick: () -> Unit) {
 @Composable
 private fun HomeCustomizeSheet(
     prefs: LauncherPreferences,
+    dockOverflowCount: Int,
     onDismiss: () -> Unit,
     onRearrangeClick: () -> Unit,
     onManagePagesClick: () -> Unit,
@@ -1152,6 +1297,7 @@ private fun HomeCustomizeSheet(
     onCreateFolderClick: () -> Unit,
     onSelectColumns: (Int) -> Unit,
     onSelectDockSlots: (Int) -> Unit,
+    onManageDockOverflowClick: () -> Unit,
     onToggleClock: (Boolean) -> Unit,
     onToggleDate: (Boolean) -> Unit,
     onToggleWallpaper: (Boolean) -> Unit,
@@ -1251,6 +1397,16 @@ private fun HomeCustomizeSheet(
                 onSelect = onSelectDockSlots,
                 testTagPrefix = "customize_dock_slots"
             )
+
+            if (dockOverflowCount > 0) {
+                ActionSheetRow(
+                    label = stringResource(R.string.dock_overflow_settings_manage, dockOverflowCount),
+                    icon = Icons.Outlined.Layers,
+                    accent = true,
+                    testTag = "customize_manage_dock_overflow_button",
+                    onClick = onManageDockOverflowClick
+                )
+            }
 
             DotToggleRow(
                 title = stringResource(R.string.settings_clock_visible_title),

@@ -118,6 +118,8 @@ fun SettingsScreen(
     onExportBackup: () -> Unit = {},
     onImportBackup: () -> Unit = {},
     onSetDockSlotCount: (Int) -> Unit = {},
+    dockOverflowCount: Int = 0,
+    onOpenDockOverflow: () -> Unit = {},
     onSetGestureAction: (HomeGestureSlot, HomeGestureAction) -> Unit = { slot, action ->
         if (slot == HomeGestureSlot.SWIPE_DOWN) {
             onSetSwipeDownAction(action.toLegacySwipeDownAction())
@@ -474,6 +476,20 @@ fun SettingsScreen(
                         testTagPrefix = "settings_dock_slots"
                     )
                 }
+                if (dockOverflowCount > 0) {
+                    item(key = "dock_overflow_manage_row") {
+                        ActionSheetRow(
+                            label = stringResource(
+                                R.string.dock_overflow_settings_manage,
+                                dockOverflowCount
+                            ),
+                            icon = Icons.Outlined.TouchApp,
+                            accent = true,
+                            testTag = "settings_manage_dock_overflow_button",
+                            onClick = onOpenDockOverflow
+                        )
+                    }
+                }
                 item(key = "drawer_layout_selector") {
                     DotSegmentedSelector(
                         title = stringResource(R.string.settings_drawer_layout_title),
@@ -550,6 +566,11 @@ fun SettingsScreen(
                         title = stringResource(R.string.settings_gesture_swipe_up_title),
                         action = prefs.swipeUpAction,
                         appLabel = prefs.swipeUpAppComponent?.let { appLabelsByComponent[it] },
+                        helperNote = if (prefs.swipeUpAction == HomeGestureAction.OPEN_NOTIFICATIONS) {
+                            stringResource(R.string.settings_swipe_down_note)
+                        } else {
+                            null
+                        },
                         onClickAction = { activeGestureActionPickerSlot = HomeGestureSlot.SWIPE_UP },
                         onClickPickApp = { activeGestureAppPickerSlot = HomeGestureSlot.SWIPE_UP },
                         testTag = "settings_gesture_swipe_up",
@@ -573,6 +594,11 @@ fun SettingsScreen(
                         title = stringResource(R.string.settings_gesture_double_tap_title),
                         action = prefs.doubleTapAction,
                         appLabel = prefs.doubleTapAppComponent?.let { appLabelsByComponent[it] },
+                        helperNote = if (prefs.doubleTapAction == HomeGestureAction.OPEN_NOTIFICATIONS) {
+                            stringResource(R.string.settings_swipe_down_note)
+                        } else {
+                            null
+                        },
                         onClickAction = { activeGestureActionPickerSlot = HomeGestureSlot.DOUBLE_TAP },
                         onClickPickApp = { activeGestureAppPickerSlot = HomeGestureSlot.DOUBLE_TAP },
                         testTag = "settings_gesture_double_tap",

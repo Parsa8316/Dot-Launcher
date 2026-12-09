@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material3.AlertDialog
@@ -951,14 +952,27 @@ fun GestureActionPickerContent(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text(
-                                text = gestureActionLabel(action),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = gestureActionLabel(action),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (action == HomeGestureAction.OPEN_NOTIFICATIONS) {
+                                    Text(
+                                        text = stringResource(R.string.gesture_action_open_notifications_note),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                             if (isSelected) {
                                 Icon(
                                     imageVector = Icons.Filled.Check,
@@ -1203,4 +1217,236 @@ fun gestureActionLabel(action: HomeGestureAction): String = when (action) {
     HomeGestureAction.OPEN_CUSTOMIZE -> stringResource(R.string.gesture_action_open_customize)
     HomeGestureAction.OPEN_PAGE_MANAGER -> stringResource(R.string.gesture_action_open_page_manager)
     HomeGestureAction.LAUNCH_APP -> stringResource(R.string.gesture_action_launch_app)
+}
+
+/**
+ * Accessible dialog for viewing and managing all pinned Dock apps (visible + overflow)
+ * when the configured Dock slot count is lower than the number of pinned Dock apps.
+ *
+ * Allows launching, reordering (promoting overflow apps into visible slots), moving safely
+ * back to the Home screen, or explicitly removing from the Dock without silent data loss.
+ */
+@Composable
+fun DockOverflowDialog(
+    dockApps: List<AppInfo>,
+    visibleSlotCount: Int,
+    getCachedIcon: (String) -> ImageBitmap?,
+    loadIcon: suspend (AppInfo) -> ImageBitmap?,
+    monochromeIcons: Boolean,
+    iconPackKey: String?,
+    onLaunchApp: (AppInfo) -> Unit,
+    onMoveByDelta: (String, Int) -> Unit,
+    onMoveToHome: (AppInfo) -> Unit,
+    onRemoveFromDock: (AppInfo) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val visibleCount = dockApps.size.coerceAtMost(visibleSlotCount)
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("dock_overflow_dialog")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = stringResource(R.string.dock_overflow_dialog_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("dock_overflow_dialog_close")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.action_close),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Text(
+                    text = stringResource(
+                        R.string.dock_overflow_dialog_subtitle,
+                        visibleCount,
+                        dockApps.size
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .testTag("dock_overflow_list"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    itemsIndexed(dockApps, key = { _, app -> app.componentKey }) { index, app ->
+                        val isOverflow = index >= visibleSlotCount
+                        Surface(
+                            onClick = {
+                                onDismiss()
+                                onLaunchApp(app)
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isOverflow) {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainer
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (isOverflow) {
+                                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.65f)
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("dock_overflow_row_${app.packageName}")
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    DotAppIconBadge(
+                                        app = app,
+                                        getCachedIcon = getCachedIcon,
+                                        loadIcon = loadIcon,
+                                        monochrome = monochromeIcons,
+                                        size = 36.dp,
+                                        iconPackKey = iconPackKey
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = app.label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = stringResource(
+                                                if (isOverflow) {
+                                                    R.string.dock_overflow_badge
+                                                } else {
+                                                    R.string.dock_visible_badge
+                                                }
+                                            ),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isOverflow) {
+                                                MaterialTheme.colorScheme.secondary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (index > 0) {
+                                        IconButton(
+                                            onClick = { onMoveByDelta(app.componentKey, -1) },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("dock_overflow_move_earlier_${app.packageName}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                                contentDescription = stringResource(
+                                                    R.string.dock_move_earlier_cd,
+                                                    app.label
+                                                ),
+                                                tint = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                    if (index < dockApps.lastIndex) {
+                                        IconButton(
+                                            onClick = { onMoveByDelta(app.componentKey, 1) },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("dock_overflow_move_later_${app.packageName}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                                contentDescription = stringResource(
+                                                    R.string.dock_move_later_cd,
+                                                    app.label
+                                                ),
+                                                tint = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { onMoveToHome(app) },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("dock_overflow_move_home_${app.packageName}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Home,
+                                            contentDescription = stringResource(
+                                                R.string.dock_overflow_move_to_home_cd,
+                                                app.label
+                                            ),
+                                            tint = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onRemoveFromDock(app) },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("dock_overflow_remove_${app.packageName}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = stringResource(
+                                                R.string.dock_remove_cd,
+                                                app.label
+                                            ),
+                                            tint = MaterialTheme.colorScheme.secondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.compose.runtime.Immutable
+import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.ceil
 
@@ -34,8 +35,17 @@ data class WidgetProviderOption(
 )
 
 /**
+ * Stage of an in-flight widget bind/configure flow across Activity Result callbacks
+ * and Activity recreation.
+ */
+enum class PendingWidgetStage {
+    AWAITING_BIND,
+    AWAITING_CONFIGURE
+}
+
+/**
  * Pending widget addition/rebind session tracked while waiting for Android's
- * bind permission or provider configuration activity result.
+ * bind permission or provider configuration Activity Result.
  */
 data class PendingWidgetBindRequest(
     val appWidgetId: Int,
@@ -44,7 +54,8 @@ data class PendingWidgetBindRequest(
     val targetPageId: Long,
     val colSpan: Int,
     val rowSpan: Int,
-    val rebindExistingItemId: Long? = null
+    val rebindExistingItemId: Long? = null,
+    val stage: PendingWidgetStage = PendingWidgetStage.AWAITING_BIND
 ) {
     fun toBundle(): Bundle = Bundle().apply {
         putInt(KEY_APP_WIDGET_ID, appWidgetId)
@@ -53,6 +64,7 @@ data class PendingWidgetBindRequest(
         putLong(KEY_TARGET_PAGE_ID, targetPageId)
         putInt(KEY_COL_SPAN, colSpan)
         putInt(KEY_ROW_SPAN, rowSpan)
+        putString(KEY_STAGE, stage.name)
         if (rebindExistingItemId != null) {
             putLong(KEY_REBIND_ITEM_ID, rebindExistingItemId)
         }
@@ -66,37 +78,76 @@ data class PendingWidgetBindRequest(
         private const val KEY_COL_SPAN = "col_span"
         private const val KEY_ROW_SPAN = "row_span"
         private const val KEY_REBIND_ITEM_ID = "rebind_item_id"
+        private const val KEY_STAGE = "stage"
+
+        /**
+         * Extracts a positive allocated `appWidgetId` from a possibly malformed Bundle so
+         * callers can clean up orphaned widget IDs when restoration fails.
+         */
+        fun extractOrphanedWidgetId(bundle: Bundle?): Int {
+            if (bundle == null || !bundle.containsKey(KEY_APP_WIDGET_ID)) {
+                return AppWidgetManager.INVALID_APPWIDGET_ID
+            }
+            val raw = runCatching {
+                bundle.getInt(KEY_APP_WIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+            }.getOrDefault(AppWidgetManager.INVALID_APPWIDGET_ID)
+            return if (raw > 0) raw else AppWidgetManager.INVALID_APPWIDGET_ID
+        }
 
         fun fromBundle(bundle: Bundle?): PendingWidgetBindRequest? {
             if (bundle == null) return null
-            val widgetId = bundle.getInt(KEY_APP_WIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
-            val providerRaw = bundle.getString(KEY_PROVIDER) ?: return null
+            if (!bundle.containsKey(KEY_APP_WIDGET_ID) || !bundle.containsKey(KEY_PROVIDER)) {
+                return null
+            }
+            val widgetId = runCatching {
+                bundle.getInt(KEY_APP_WIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+            }.getOrDefault(AppWidgetManager.INVALID_APPWIDGET_ID)
+            if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID || widgetId <= 0) return null
+
+            val providerRaw = bundle.getString(KEY_PROVIDER)?.trim().orEmpty()
+            if (providerRaw.isEmpty()) return null
             val component = ComponentName.unflattenFromString(providerRaw) ?: return null
-            if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return null
-            val label = bundle.getString(KEY_LABEL).orEmpty().ifBlank { providerRaw }
+            if (component.packageName.isBlank() || component.className.isBlank()) return null
+
+            val stageRaw = bundle.getString(KEY_STAGE)
+            val stage = if (stageRaw == null) {
+                PendingWidgetStage.AWAITING_BIND
+            } else {
+                runCatching { PendingWidgetStage.valueOf(stageRaw) }.getOrNull() ?: return null
+            }
+
+            val label = bundle.getString(KEY_LABEL).orEmpty().trim().ifBlank { providerRaw }
             val targetPageId = bundle.getLong(KEY_TARGET_PAGE_ID, -1L)
-            val colSpan = bundle.getInt(KEY_COL_SPAN, 2).coerceIn(1, 5)
-            val rowSpan = bundle.getInt(KEY_ROW_SPAN, 2).coerceIn(1, 5)
+            if (targetPageId < -1L || targetPageId == 0L) return null
+
+            val rawColSpan = bundle.getInt(KEY_COL_SPAN, 2)
+            val rawRowSpan = bundle.getInt(KEY_ROW_SPAN, 2)
+            if (rawColSpan !in 1..5 || rawRowSpan !in 1..5) return null
+
             val rebindId = if (bundle.containsKey(KEY_REBIND_ITEM_ID)) {
-                bundle.getLong(KEY_REBIND_ITEM_ID)
+                val parsed = bundle.getLong(KEY_REBIND_ITEM_ID, -1L)
+                if (parsed <= 0L) return null
+                parsed
             } else {
                 null
             }
+
             return PendingWidgetBindRequest(
                 appWidgetId = widgetId,
                 provider = component,
                 label = label,
                 targetPageId = targetPageId,
-                colSpan = colSpan,
-                rowSpan = rowSpan,
-                rebindExistingItemId = rebindId
+                colSpan = rawColSpan,
+                rowSpan = rawRowSpan,
+                rebindExistingItemId = rebindId,
+                stage = stage
             )
         }
     }
 }
 
 /**
- * Result of initiating a widget bind request.
+ * Result of initiating or advancing a widget bind/configure request.
  */
 sealed interface WidgetBindStartResult {
     data class BoundReadyToPersist(val request: PendingWidgetBindRequest) : WidgetBindStartResult
@@ -105,7 +156,12 @@ sealed interface WidgetBindStartResult {
         val bindIntent: Intent
     ) : WidgetBindStartResult
 
-    data class NeedsConfigure(val request: PendingWidgetBindRequest) : WidgetBindStartResult
+    data class NeedsConfigure(
+        val request: PendingWidgetBindRequest,
+        val configureIntent: Intent?
+    ) : WidgetBindStartResult
+
+    data object AlreadyCompleted : WidgetBindStartResult
     data class Failed(val reason: String) : WidgetBindStartResult
 }
 
@@ -122,6 +178,12 @@ interface WidgetHostBridge {
     fun allocateAppWidgetId(): Int
     fun bindAppWidgetIdIfAllowed(appWidgetId: Int, provider: ComponentName): Boolean
     fun createBindIntent(appWidgetId: Int, provider: ComponentName): Intent
+    fun createConfigureIntent(appWidgetId: Int, configureComponent: ComponentName): Intent {
+        return Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE).apply {
+            component = configureComponent
+            putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+        }
+    }
     fun deleteAppWidgetId(appWidgetId: Int)
     fun createHostView(
         activityContext: Context,
@@ -268,7 +330,7 @@ class AndroidWidgetHostBridge(
     }
 
     override fun deleteAppWidgetId(appWidgetId: Int) {
-        if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+        if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID && appWidgetId > 0) {
             runCatching { host.deleteAppWidgetId(appWidgetId) }
         }
     }
@@ -341,11 +403,14 @@ class AndroidWidgetHostBridge(
 
 /**
  * Coordinates AppWidget ID allocation, bind permission, provider configuration,
- * and guaranteed ID cleanup on cancellation or failure.
+ * exactly-once completion, and guaranteed ID cleanup on cancellation or failure.
  */
 class WidgetFlowController(
     private val hostBridge: WidgetHostBridge
 ) {
+    private val completedWidgetIds: MutableSet<Int> = Collections.synchronizedSet(mutableSetOf())
+    private val cleanedUpWidgetIds: MutableSet<Int> = Collections.synchronizedSet(mutableSetOf())
+
     fun beginAddOrRebindWidget(
         providerComponent: String,
         label: String,
@@ -361,7 +426,7 @@ class WidgetFlowController(
             ?: return WidgetBindStartResult.Failed("Widget provider is no longer installed")
 
         val widgetId = hostBridge.allocateAppWidgetId()
-        if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID) {
+        if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID || widgetId <= 0) {
             return WidgetBindStartResult.Failed("Unable to allocate AppWidget ID")
         }
 
@@ -372,7 +437,8 @@ class WidgetFlowController(
             targetPageId = targetPageId,
             colSpan = colSpan.coerceIn(1, 5),
             rowSpan = rowSpan.coerceIn(1, 5),
-            rebindExistingItemId = rebindExistingItemId
+            rebindExistingItemId = rebindExistingItemId,
+            stage = PendingWidgetStage.AWAITING_BIND
         )
 
         val boundDirectly = hostBridge.bindAppWidgetIdIfAllowed(widgetId, component)
@@ -383,59 +449,119 @@ class WidgetFlowController(
             )
         }
 
-        return if (providerInfo.configure != null) {
-            WidgetBindStartResult.NeedsConfigure(request)
+        val configureComponent = providerInfo.configure
+        return if (configureComponent != null) {
+            val configureRequest = request.copy(stage = PendingWidgetStage.AWAITING_CONFIGURE)
+            WidgetBindStartResult.NeedsConfigure(
+                request = configureRequest,
+                configureIntent = hostBridge.createConfigureIntent(widgetId, configureComponent)
+            )
         } else {
-            WidgetBindStartResult.BoundReadyToPersist(request)
+            markCompleted(request)
         }
     }
 
     /**
      * Handles the result of `ACTION_APPWIDGET_BIND`.
      * Immediately deletes the allocated widget ID if the user denied/cancelled binding.
+     * Duplicate callbacks for an already-completed or already-cleaned-up ID are strict no-ops.
      */
     fun onBindPermissionResult(
         request: PendingWidgetBindRequest,
         granted: Boolean
     ): WidgetBindStartResult {
+        if (completedWidgetIds.contains(request.appWidgetId)) {
+            return WidgetBindStartResult.AlreadyCompleted
+        }
+        if (cleanedUpWidgetIds.contains(request.appWidgetId)) {
+            return WidgetBindStartResult.Failed("Widget bind request already aborted")
+        }
         if (!granted) {
-            hostBridge.deleteAppWidgetId(request.appWidgetId)
+            cleanupWidgetIdOnce(request.appWidgetId)
             return WidgetBindStartResult.Failed("Widget bind permission denied")
         }
         val info = hostBridge.getBoundProviderInfo(request.appWidgetId)
             ?: hostBridge.getProviderInfo(request.provider.flattenToString())
-        return if (info?.configure != null) {
-            WidgetBindStartResult.NeedsConfigure(request)
+        val configureComponent = info?.configure
+        return if (configureComponent != null) {
+            val configureRequest = request.copy(stage = PendingWidgetStage.AWAITING_CONFIGURE)
+            WidgetBindStartResult.NeedsConfigure(
+                request = configureRequest,
+                configureIntent = hostBridge.createConfigureIntent(
+                    request.appWidgetId,
+                    configureComponent
+                )
+            )
         } else {
-            WidgetBindStartResult.BoundReadyToPersist(request)
+            markCompleted(request)
         }
     }
 
     /**
      * Handles the result of a provider's configure activity.
      * Immediately deletes the allocated widget ID if configuration was cancelled or failed.
+     * Duplicate callbacks for an already-completed ID are strict no-ops and never delete the widget.
      */
     fun onConfigureActivityResult(
         request: PendingWidgetBindRequest,
         configuredOk: Boolean
     ): WidgetBindStartResult {
+        if (completedWidgetIds.contains(request.appWidgetId)) {
+            return WidgetBindStartResult.AlreadyCompleted
+        }
+        if (cleanedUpWidgetIds.contains(request.appWidgetId)) {
+            return WidgetBindStartResult.Failed("Widget configure request already aborted")
+        }
         if (!configuredOk) {
-            hostBridge.deleteAppWidgetId(request.appWidgetId)
+            cleanupWidgetIdOnce(request.appWidgetId)
             return WidgetBindStartResult.Failed("Widget configuration cancelled")
         }
-        return WidgetBindStartResult.BoundReadyToPersist(request)
+        return markCompleted(request)
     }
 
+    /**
+     * Aborts an unfinished pending widget request and releases its allocated ID.
+     * Never deletes an ID that has already completed successfully.
+     */
     fun abortPendingRequest(request: PendingWidgetBindRequest?) {
-        if (request != null) {
-            hostBridge.deleteAppWidgetId(request.appWidgetId)
-        }
+        if (request == null) return
+        if (completedWidgetIds.contains(request.appWidgetId)) return
+        cleanupWidgetIdOnce(request.appWidgetId)
+    }
+
+    /**
+     * Releases an orphaned widget ID recovered from a corrupted/malformed Bundle,
+     * provided it was never completed successfully.
+     */
+    fun cleanupOrphanedWidgetId(appWidgetId: Int) {
+        if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID || appWidgetId <= 0) return
+        if (completedWidgetIds.contains(appWidgetId)) return
+        cleanupWidgetIdOnce(appWidgetId)
     }
 
     fun deleteWidgetIds(ids: Collection<Int>) {
         ids.forEach { id ->
-            if (id != AppWidgetManager.INVALID_APPWIDGET_ID) {
+            if (id != AppWidgetManager.INVALID_APPWIDGET_ID && id > 0) {
+                completedWidgetIds.remove(id)
                 hostBridge.deleteAppWidgetId(id)
+            }
+        }
+    }
+
+    internal fun isCompleted(appWidgetId: Int): Boolean = completedWidgetIds.contains(appWidgetId)
+
+    private fun markCompleted(request: PendingWidgetBindRequest): WidgetBindStartResult {
+        return if (completedWidgetIds.add(request.appWidgetId)) {
+            WidgetBindStartResult.BoundReadyToPersist(request)
+        } else {
+            WidgetBindStartResult.AlreadyCompleted
+        }
+    }
+
+    private fun cleanupWidgetIdOnce(appWidgetId: Int) {
+        if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID && appWidgetId > 0) {
+            if (cleanedUpWidgetIds.add(appWidgetId)) {
+                hostBridge.deleteAppWidgetId(appWidgetId)
             }
         }
     }

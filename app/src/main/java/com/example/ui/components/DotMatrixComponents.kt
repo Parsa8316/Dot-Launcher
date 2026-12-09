@@ -281,6 +281,7 @@ fun LauncherAppTile(
 
     Box(
         modifier = modifier
+            .markHomeInteractiveChild(blockSwipes = false)
             .clip(RoundedCornerShape(14.dp))
             .then(
                 if (isEditMode || isDragging) {

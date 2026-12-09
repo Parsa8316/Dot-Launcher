@@ -16,6 +16,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.annotation.VisibleForTesting
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -35,8 +36,10 @@ import com.example.ui.theme.readDynamicColorSignature
 import com.example.viewmodel.LauncherViewModel
 import com.example.widgets.AndroidWidgetHostBridge
 import com.example.widgets.PendingWidgetBindRequest
+import com.example.widgets.PendingWidgetStage
 import com.example.widgets.WidgetBindStartResult
 import com.example.widgets.WidgetFlowController
+import com.example.widgets.WidgetHostBridge
 import com.example.widgets.WidgetProviderOption
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -52,14 +55,18 @@ class MainActivity : ComponentActivity() {
         LauncherViewModel.Factory(applicationContext)
     }
 
-    private val widgetHostBridge: AndroidWidgetHostBridge by lazy {
-        AndroidWidgetHostBridge.getShared(applicationContext)
+    private val widgetHostBridge: WidgetHostBridge by lazy {
+        testWidgetHostBridgeProvider?.invoke(applicationContext)
+            ?: AndroidWidgetHostBridge.getShared(applicationContext)
     }
     private val widgetFlowController: WidgetFlowController by lazy {
-        WidgetFlowController(widgetHostBridge)
+        testWidgetFlowControllerProvider?.invoke(widgetHostBridge)
+            ?: WidgetFlowController(widgetHostBridge)
     }
 
-    private var pendingWidgetBind: PendingWidgetBindRequest? = null
+    @VisibleForTesting
+    internal var pendingWidgetBind: PendingWidgetBindRequest? = null
+
     private var receiversRegistered = false
     private val dynamicColorSignature = mutableIntStateOf(0)
 
@@ -72,14 +79,13 @@ class MainActivity : ComponentActivity() {
     private val widgetBindPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        val pending = pendingWidgetBind ?: return@registerForActivityResult
-        pendingWidgetBind = null
-        handleWidgetBindFlowResult(
-            widgetFlowController.onBindPermissionResult(
-                request = pending,
-                granted = result.resultCode == Activity.RESULT_OK
-            )
-        )
+        onWidgetBindPermissionActivityResult(result.resultCode)
+    }
+
+    private val widgetConfigureLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        onWidgetConfigureActivityResult(result.resultCode)
     }
 
     private val exportBackupLauncher = registerForActivityResult(
@@ -113,9 +119,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        pendingWidgetBind = PendingWidgetBindRequest.fromBundle(
-            savedInstanceState?.getBundle(STATE_PENDING_WIDGET_BIND)
-        )
+        restorePendingWidgetRequest(savedInstanceState)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
@@ -193,21 +197,6 @@ class MainActivity : ComponentActivity() {
     }
 
     @Suppress("DEPRECATION")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQUEST_CONFIGURE_APPWIDGET) {
-            val pending = pendingWidgetBind ?: return
-            pendingWidgetBind = null
-            handleWidgetBindFlowResult(
-                widgetFlowController.onConfigureActivityResult(
-                    request = pending,
-                    configuredOk = resultCode == Activity.RESULT_OK
-                )
-            )
-        }
-    }
-
-    @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         when {
@@ -226,7 +215,51 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun startAddWidgetFlow(option: WidgetProviderOption) {
+    private fun restorePendingWidgetRequest(savedInstanceState: Bundle?) {
+        if (savedInstanceState == null || !savedInstanceState.containsKey(STATE_PENDING_WIDGET_BIND)) {
+            pendingWidgetBind = null
+            return
+        }
+        val rawBundle = savedInstanceState.getBundle(STATE_PENDING_WIDGET_BIND)
+        val restored = PendingWidgetBindRequest.fromBundle(rawBundle)
+        if (restored != null) {
+            pendingWidgetBind = restored
+        } else {
+            // Restoration failed on malformed Bundle: release any orphaned widget ID safely.
+            val orphanedId = PendingWidgetBindRequest.extractOrphanedWidgetId(rawBundle)
+            widgetFlowController.cleanupOrphanedWidgetId(orphanedId)
+            pendingWidgetBind = null
+        }
+    }
+
+    @VisibleForTesting
+    internal fun onWidgetBindPermissionActivityResult(resultCode: Int) {
+        val pending = pendingWidgetBind ?: return
+        if (pending.stage != PendingWidgetStage.AWAITING_BIND) return
+        pendingWidgetBind = null
+        handleWidgetBindFlowResult(
+            widgetFlowController.onBindPermissionResult(
+                request = pending,
+                granted = resultCode == Activity.RESULT_OK
+            )
+        )
+    }
+
+    @VisibleForTesting
+    internal fun onWidgetConfigureActivityResult(resultCode: Int) {
+        val pending = pendingWidgetBind ?: return
+        if (pending.stage != PendingWidgetStage.AWAITING_CONFIGURE) return
+        pendingWidgetBind = null
+        handleWidgetBindFlowResult(
+            widgetFlowController.onConfigureActivityResult(
+                request = pending,
+                configuredOk = resultCode == Activity.RESULT_OK
+            )
+        )
+    }
+
+    @VisibleForTesting
+    internal fun startAddWidgetFlow(option: WidgetProviderOption) {
         widgetFlowController.abortPendingRequest(pendingWidgetBind)
         pendingWidgetBind = null
         val targetPageId = viewModel.activePageId()
@@ -241,7 +274,8 @@ class MainActivity : ComponentActivity() {
         handleWidgetBindFlowResult(startResult)
     }
 
-    private fun startRebindWidgetFlow(widget: WorkspaceItemModel.WidgetItem) {
+    @VisibleForTesting
+    internal fun startRebindWidgetFlow(widget: WorkspaceItemModel.WidgetItem) {
         widgetFlowController.abortPendingRequest(pendingWidgetBind)
         pendingWidgetBind = null
         val startResult = widgetFlowController.beginAddOrRebindWidget(
@@ -258,6 +292,7 @@ class MainActivity : ComponentActivity() {
     private fun handleWidgetBindFlowResult(result: WidgetBindStartResult) {
         when (result) {
             is WidgetBindStartResult.BoundReadyToPersist -> {
+                pendingWidgetBind = null
                 viewModel.persistBoundWidget(
                     request = result.request,
                     successMessage = getString(R.string.widget_added_notice),
@@ -265,8 +300,14 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
+            is WidgetBindStartResult.AlreadyCompleted -> {
+                // Exactly-once guard: duplicate callback for an already-persisted widget is a no-op.
+                pendingWidgetBind = null
+            }
+
             is WidgetBindStartResult.NeedsBindPermission -> {
-                pendingWidgetBind = result.request
+                val bindPending = result.request.copy(stage = PendingWidgetStage.AWAITING_BIND)
+                pendingWidgetBind = bindPending
                 runCatching {
                     widgetBindPermissionLauncher.launch(result.bindIntent)
                 }.onFailure {
@@ -277,13 +318,18 @@ class MainActivity : ComponentActivity() {
             }
 
             is WidgetBindStartResult.NeedsConfigure -> {
-                pendingWidgetBind = result.request
-                val launched = widgetHostBridge.startConfigureActivity(
-                    activity = this,
-                    appWidgetId = result.request.appWidgetId,
-                    requestCode = REQUEST_CONFIGURE_APPWIDGET
-                )
-                if (!launched) {
+                val configurePending = result.request.copy(stage = PendingWidgetStage.AWAITING_CONFIGURE)
+                val configureIntent = result.configureIntent
+                if (configureIntent == null) {
+                    widgetFlowController.abortPendingRequest(configurePending)
+                    pendingWidgetBind = null
+                    viewModel.showMessage(getString(R.string.widget_configure_failed))
+                    return
+                }
+                pendingWidgetBind = configurePending
+                runCatching {
+                    widgetConfigureLauncher.launch(configureIntent)
+                }.onFailure {
                     widgetFlowController.abortPendingRequest(pendingWidgetBind)
                     pendingWidgetBind = null
                     viewModel.showMessage(getString(R.string.widget_configure_failed))
@@ -291,6 +337,7 @@ class MainActivity : ComponentActivity() {
             }
 
             is WidgetBindStartResult.Failed -> {
+                pendingWidgetBind = null
                 viewModel.showMessage(getString(R.string.widget_add_failed))
             }
         }
@@ -456,7 +503,14 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
-        private const val REQUEST_CONFIGURE_APPWIDGET = 4107
-        private const val STATE_PENDING_WIDGET_BIND = "state_pending_widget_bind"
+        internal const val STATE_PENDING_WIDGET_BIND = "state_pending_widget_bind"
+
+        @VisibleForTesting
+        @Volatile
+        internal var testWidgetHostBridgeProvider: ((Context) -> WidgetHostBridge)? = null
+
+        @VisibleForTesting
+        @Volatile
+        internal var testWidgetFlowControllerProvider: ((WidgetHostBridge) -> WidgetFlowController)? = null
     }
 }

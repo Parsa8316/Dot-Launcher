@@ -49,6 +49,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -98,8 +99,13 @@ fun MultiPageHomeWorkspace(
     onAddAppClick: () -> Unit,
     onCreateEmptyFolder: (Long) -> Unit,
     onAddWidgetClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    suppressedComponentKeys: Set<String> = emptySet()
 ) {
+    val gestureCoordinator = LocalHomeGestureCoordinator.current
+    val nestedScrollMod = gestureCoordinator?.nestedScrollConnection?.let {
+        Modifier.nestedScroll(it)
+    } ?: Modifier
     val safePages = pages.ifEmpty {
         listOf(HomePageModel(id = -1L, title = stringResource(R.string.home_default_page_title), sortOrder = 0))
     }
@@ -148,6 +154,7 @@ fun MultiPageHomeWorkspace(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .then(nestedScrollMod)
                 .testTag("home_workspace_pager")
         ) { pageIndex ->
             val page = safePages[pageIndex]
@@ -178,6 +185,7 @@ fun MultiPageHomeWorkspace(
                 onAddAppClick = onAddAppClick,
                 onCreateFolderClick = { onCreateEmptyFolder(page.id) },
                 onAddWidgetClick = onAddWidgetClick,
+                suppressedComponentKeys = suppressedComponentKeys,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -210,20 +218,27 @@ private fun HomePageGrid(
     onAddAppClick: () -> Unit,
     onCreateFolderClick: () -> Unit,
     onAddWidgetClick: () -> Unit,
+    suppressedComponentKeys: Set<String> = emptySet(),
     modifier: Modifier = Modifier
 ) {
     val haptics = LocalHapticFeedback.current
+    val gestureCoordinator = LocalHomeGestureCoordinator.current
+    val nestedScrollMod = gestureCoordinator?.nestedScrollConnection?.let {
+        Modifier.nestedScroll(it)
+    } ?: Modifier
     val gridState = rememberLazyGridState()
     var draggedIndex by remember(isEditMode, page.id) { mutableIntStateOf(-1) }
     var dragAccumulator by remember(isEditMode, page.id) { mutableStateOf(Offset.Zero) }
     var selectedForActionIndex by remember(isEditMode, page.id) { mutableIntStateOf(-1) }
     var groupModeActive by remember(isEditMode, page.id) { mutableStateOf(false) }
 
-    // Filter out uninstalled apps safely while keeping folders and widgets visible
-    val visibleItems = remember(page.items, allAppsByComponent) {
+    // Filter out uninstalled apps and apps awaiting pending Dock-transfer Room cleanup
+    val visibleItems = remember(page.items, allAppsByComponent, suppressedComponentKeys) {
         page.items.filter { item ->
             when (item) {
-                is WorkspaceItemModel.AppItem -> allAppsByComponent.containsKey(item.componentKey)
+                is WorkspaceItemModel.AppItem ->
+                    allAppsByComponent.containsKey(item.componentKey) &&
+                        item.componentKey !in suppressedComponentKeys
                 is WorkspaceItemModel.FolderItem -> true
                 is WorkspaceItemModel.WidgetItem -> true
             }
@@ -263,7 +278,9 @@ private fun HomePageGrid(
                             onClick = onAddAppClick,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.testTag("home_empty_browse_button")
+                            modifier = Modifier
+                                .markHomeInteractiveChild(blockSwipes = true)
+                                .testTag("home_empty_browse_button")
                         ) {
                             Text(
                                 text = stringResource(R.string.home_open_drawer_action),
@@ -275,7 +292,9 @@ private fun HomePageGrid(
                             onClick = onAddWidgetClick,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary),
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.testTag("home_empty_add_widget_button")
+                            modifier = Modifier
+                                .markHomeInteractiveChild(blockSwipes = true)
+                                .testTag("home_empty_add_widget_button")
                         ) {
                             Text(
                                 text = stringResource(R.string.customize_add_widget),
@@ -409,6 +428,7 @@ private fun HomePageGrid(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .then(nestedScrollMod)
                 .then(dragModifier)
                 .testTag("home_app_grid"),
             contentPadding = PaddingValues(vertical = 4.dp),
