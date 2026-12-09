@@ -33,6 +33,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.backup.StartupRecoveryState
 import com.example.data.workspace.WorkspaceItemModel
 import com.example.model.DrawerLayoutMode
 import com.example.model.LauncherScreen
@@ -41,6 +42,7 @@ import com.example.ui.components.AppActionSheet
 import com.example.ui.components.FolderOverlayDialog
 import com.example.ui.components.IconPackPickerDialog
 import com.example.ui.components.PageManagerSheet
+import com.example.ui.components.StartupRecoveryOverlay
 import com.example.ui.components.resolveEffectiveAnimationMs
 import com.example.ui.components.toBadgeDp
 import com.example.ui.screens.AppDrawerScreen
@@ -64,6 +66,7 @@ fun LauncherRoot(
     onOpenNotificationAccessSettings: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val startupRecoveryState by viewModel.startupRecoveryState.collectAsStateWithLifecycle()
     val workspace by viewModel.workspace.collectAsStateWithLifecycle()
     val notificationDotCounts by viewModel.notificationDotCounts.collectAsStateWithLifecycle()
     val openFolderId by viewModel.openFolderId.collectAsStateWithLifecycle()
@@ -72,6 +75,14 @@ fun LauncherRoot(
     val showIconPackDialog by viewModel.showIconPackDialog.collectAsStateWithLifecycle()
     val installedIconPacks by viewModel.installedIconPacks.collectAsStateWithLifecycle()
     val context = LocalContext.current
+
+    if (startupRecoveryState !is StartupRecoveryState.Ready) {
+        StartupRecoveryOverlay(
+            recoveryState = startupRecoveryState,
+            onRetryRecovery = viewModel::retryStartupRecovery
+        )
+        return
+    }
     val snackbarHostState = remember { SnackbarHostState() }
     var drawerAutoFocusOnce by remember { mutableStateOf(false) }
 

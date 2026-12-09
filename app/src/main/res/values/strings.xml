@@ -153,7 +153,7 @@
     <string name="settings_reset_done">Launcher settings reset</string>
 
     <string name="settings_telemetry_format">Apps: %1$d // Icons: %2$d (%3$s / %4$s)</string>
-    <string name="settings_telemetry_detail">v1.5.1 // Lifecycle-bound receivers // Optional NotificationListener</string>
+    <string name="settings_telemetry_detail">v1.5.2 // Lifecycle-bound receivers // Optional NotificationListener</string>
 
     <!-- Hidden Apps Screen -->
     <string name="hidden_apps_title">Hidden Apps</string>
@@ -267,5 +267,17 @@
     <string name="backup_import_unsupported_version">Backup schema version is not supported</string>
     <string name="backup_import_invalid">Invalid or corrupted backup file; existing layout kept</string>
     <string name="backup_import_restore_failed">Backup restore failed; your previous layout and settings were kept</string>
+    <string name="backup_import_recovery_pending">Backup restore failed and rollback is incomplete. Your recovery data was preserved — retry recovery to restore your previous layout.</string>
     <string name="backup_import_failed">Unable to read backup file</string>
+
+    <!-- v1.5.2 Startup Recovery Gate -->
+    <string name="recovery_checking_title">Checking backup recovery…</string>
+    <string name="recovery_checking_subtitle">Verifying your workspace and preferences before startup.</string>
+    <string name="recovery_blocked_title">Startup Paused // Recovery Required</string>
+    <string name="recovery_blocked_corrupted_body">An interrupted backup recovery record is damaged or unreadable. Normal startup is paused so your layout and recovery data are not overwritten.</string>
+    <string name="recovery_blocked_unsupported_body">An interrupted backup recovery record uses an unsupported format version. Normal startup is paused to protect your existing data.</string>
+    <string name="recovery_blocked_storage_body">An interrupted backup restore could not finish rolling back due to a storage error. Your recovery data has been preserved intact.</string>
+    <string name="recovery_blocked_preserved_note">Recovery journal preserved // No data was deleted.</string>
+    <string name="recovery_retry_button">Retry Recovery</string>
+    <string name="recovery_retrying_button">Retrying…</string>
 </resources>

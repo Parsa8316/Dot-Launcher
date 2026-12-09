@@ -4,6 +4,7 @@ import com.example.data.workspace.RestorePageSpec
 import com.example.model.LauncherPreferences
 
 const val BACKUP_SCHEMA_VERSION = 1
+const val JOURNAL_SCHEMA_VERSION = 1
 const val MAX_BACKUP_SIZE_BYTES = 2 * 1024 * 1024 // 2 MB strict ceiling
 
 enum class BackupErrorType {
@@ -15,9 +16,29 @@ enum class BackupErrorType {
     IO_ERROR
 }
 
+enum class RecoveryFailureReason {
+    JOURNAL_READ_FAILED,
+    CORRUPTED_JOURNAL,
+    UNSUPPORTED_JOURNAL_VERSION,
+    DATASTORE_ROLLBACK_FAILED,
+    ROOM_ROLLBACK_FAILED,
+    BOTH_STORES_ROLLBACK_FAILED,
+    VERIFICATION_FAILED,
+    UNEXPECTED_ERROR
+}
+
+sealed interface StartupRecoveryState {
+    data object Checking : StartupRecoveryState
+    data object Ready : StartupRecoveryState
+    data class Failed(
+        val reason: RecoveryFailureReason,
+        val isRetrying: Boolean = false
+    ) : StartupRecoveryState
+}
+
 data class LauncherBackupPayload(
     val schemaVersion: Int = BACKUP_SCHEMA_VERSION,
-    val appVersion: String = "1.5.1",
+    val appVersion: String = "1.5.2",
     val exportedAtEpochMs: Long = 0L,
     val preferences: LauncherPreferences,
     val pages: List<RestorePageSpec>
@@ -45,16 +66,23 @@ sealed interface BackupRestoreResult {
 
     data class Failure(
         val errorType: BackupErrorType,
-        val detail: String
+        val detail: String,
+        val rollbackSucceeded: Boolean = true,
+        val recoveryPending: Boolean = false,
+        val failureReason: RecoveryFailureReason? = null
     ) : BackupRestoreResult
 }
 
 /**
  * Outcome of startup check for an interrupted two-phase backup restore left behind
- * by process death between Room and DataStore commits.
+ * by process death or a partial rollback failure between Room and DataStore commits.
  */
 sealed interface RestoreRecoveryResult {
     data object NoPendingRecovery : RestoreRecoveryResult
     data object RolledBackInterruptedRestore : RestoreRecoveryResult
-    data class RecoveryFailed(val detail: String) : RestoreRecoveryResult
+    data class RecoveryFailed(
+        val detail: String,
+        val reason: RecoveryFailureReason = RecoveryFailureReason.UNEXPECTED_ERROR,
+        val journalPreserved: Boolean = true
+    ) : RestoreRecoveryResult
 }

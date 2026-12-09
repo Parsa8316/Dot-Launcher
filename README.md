@@ -3,7 +3,7 @@
 A minimalist, battery-conscious Android home launcher inspired by Nothing Launcher, built with Kotlin, Jetpack Compose, Material 3, Room, and DataStore.
 
 **Application ID:** `com.dotlauncher.app`  
-**Current Version:** `1.5.1` (`versionCode = 5`)  
+**Current Version:** `1.5.2` (`versionCode = 6`)  
 **SDK Support:** `minSdk = 24`, `targetSdk = 36`
 
 ---
@@ -19,11 +19,12 @@ A minimalist, battery-conscious Android home launcher inspired by Nothing Launch
 
 ---
 
-## Reliability & Privacy Highlights (v1.5.1)
+## Reliability & Privacy Highlights (v1.5.2)
 
+- **Gated Startup Backup Recovery:** On launch, `LauncherViewModel` verifies `restore_journal` recovery before allowing initial seeding, legacy migration, or workspace/preference mutations. If recovery fails or a journal is corrupted/unsupported, startup enters a safe blocked state (`StartupRecoveryOverlay`) with localized English/Persian messaging and an idempotent Retry action—never silently overwriting unrecovered state.
+- **Verified Coordinated Rollback & Journal Preservation:** Because Room and DataStore are separate storage engines without a shared cross-store ACID transaction, `LauncherBackupManager` uses a durable journal-based compensating transaction (`restore_journal`, `journalSchemaVersion = 1` with non-destructive v1.5.1 compatibility). During rollback, DataStore is restored and verified first; `restore_journal` is cleared inside Room's transaction **only** after both stores are verified intact. Partial rollback failures or corrupted/unsupported journals never delete or overwrite `restore_journal`, and obsolete `AppWidgetHost` IDs are released strictly after a fully verified restore.
 - **Safe Transactional Folder Deletion:** Deleting a folder with app release (`releaseAppsToPage = true`) validates Home page capacity (`MAX_ITEMS_PER_PAGE = 32`) and duplicate rules *before* mutating the database. If the page cannot fit all released apps, the deletion aborts cleanly inside Room's transaction with zero data loss and displays a localized inline error banner while keeping the folder open.
 - **Zero-Retention Disabled Notification State:** Disabling Notification Dots or revoking Notification Access immediately clears both published counts and internal `keysByPackage` memory maps and ignores incoming callbacks. Re-enabling synchronizes currently active notifications from an already-connected `DotNotificationListenerService` without restarting the service or polling.
-- **Coordinated Backup & Restore Recovery:** Room (`WorkspaceDatabase` schema v3 with explicit non-destructive `MIGRATION_1_2` and `MIGRATION_2_3`) writes a durable `restore_journal` inside the same SQLite transaction as the restored workspace. Failures in DataStore or process death mid-restore roll both stores back to the exact pre-restore workspace (including bound `appWidgetId`s) and preferences; obsolete `AppWidgetHost` IDs are deleted strictly *after* both stores commit and the journal is cleared.
 
 ---
 
@@ -50,11 +51,11 @@ A minimalist, battery-conscious Android home launcher inspired by Nothing Launch
 
 ```bash
 # Run unit & Robolectric regression tests
-gradle clean :app:testDebugUnitTest
+./gradlew clean :app:testDebugUnitTest
 
 # Run Android Lint
-gradle :app:lint
+./gradlew :app:lint
 
 # Build Debug APK and unsigned R8-minified Release APK
-gradle :app:assembleDebug :app:assembleRelease
+./gradlew :app:assembleDebug :app:assembleRelease
 ```

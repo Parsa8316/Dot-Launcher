@@ -153,7 +153,7 @@
     <string name="settings_reset_done">تنظیمات لانچر بازنشانی شد</string>
 
     <string name="settings_telemetry_format">برنامه‌ها: %1$d // آیکون‌ها: %2$d (%3$s / %4$s)</string>
-    <string name="settings_telemetry_detail">نسخه ۱.۵.۱ // دریافت‌کننده‌های چرخه حیات // شنونده اعلان اختیاری</string>
+    <string name="settings_telemetry_detail">نسخه ۱.۵.۲ // دریافت‌کننده‌های چرخه حیات // شنونده اعلان اختیاری</string>
 
     <!-- صفحه برنامه‌های پنهان -->
     <string name="hidden_apps_title">برنامه‌های پنهان</string>
@@ -267,5 +267,17 @@
     <string name="backup_import_unsupported_version">نسخه ساختار فایل پشتیبان پشتیبانی نمی‌شود</string>
     <string name="backup_import_invalid">فایل پشتیبان نامعتبر یا خراب است؛ چیدمان فعلی حفظ شد</string>
     <string name="backup_import_restore_failed">بازیابی نسخه پشتیبان ناموفق بود؛ چیدمان و تنظیمات قبلی شما حفظ شد</string>
+    <string name="backup_import_recovery_pending">بازیابی نسخه پشتیبان ناموفق بود و بازگردانی کامل نشد. داده‌های بازیابی شما حفظ شد؛ برای بازگشت به چیدمان قبلی دوباره تلاش کنید.</string>
     <string name="backup_import_failed">امکان خواندن فایل پشتیبان وجود ندارد</string>
+
+    <!-- نسخه ۱.۵.۲: دروازه بازیابی راه‌اندازی -->
+    <string name="recovery_checking_title">در حال بررسی بازیابی پشتیبان…</string>
+    <string name="recovery_checking_subtitle">پیش از راه‌اندازی، فضای کاری و تنظیمات شما در حال بررسی است.</string>
+    <string name="recovery_blocked_title">راه‌اندازی متوقف شد // نیاز به بازیابی</string>
+    <string name="recovery_blocked_corrupted_body">گزارش بازیابی ناتمام پشتیبان آسیب‌دیده یا ناخوانا است. برای جلوگیری از بازنویسی چیدمان و داده‌های بازیابی، راه‌اندازی عادی متوقف شد.</string>
+    <string name="recovery_blocked_unsupported_body">گزارش بازیابی ناتمام پشتیبان از نسخه‌ای پشتیبانی‌نشده استفاده می‌کند. برای محافظت از داده‌های شما، راه‌اندازی عادی متوقف شد.</string>
+    <string name="recovery_blocked_storage_body">بازگردانی یک بازیابی ناتمام به دلیل خطای حافظه تکمیل نشد. داده‌های بازیابی شما بدون حذف حفظ شده است.</string>
+    <string name="recovery_blocked_preserved_note">گزارش بازیابی حفظ شد // هیچ داده‌ای حذف نشد.</string>
+    <string name="recovery_retry_button">تلاش دوباره برای بازیابی</string>
+    <string name="recovery_retrying_button">در حال تلاش دوباره…</string>
 </resources>

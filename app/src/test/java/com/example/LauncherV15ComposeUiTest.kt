@@ -8,6 +8,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.unit.Density
@@ -367,5 +368,51 @@ class LauncherV15ComposeUiTest {
         composeRule.onNodeWithTag("settings_backup_import_button").performClick()
         assertTrue(exportClicked)
         assertTrue(importClicked)
+    }
+
+    @Test
+    fun startupRecoveryOverlay_displaysBlockedErrorAndTriggersRetry() {
+        var retryClicks = 0
+        composeRule.setContent {
+            DotHomeTheme {
+                com.example.ui.components.StartupRecoveryOverlay(
+                    recoveryState = com.example.data.backup.StartupRecoveryState.Failed(
+                        reason = com.example.data.backup.RecoveryFailureReason.DATASTORE_ROLLBACK_FAILED,
+                        isRetrying = false
+                    ),
+                    onRetryRecovery = { retryClicks++ }
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("startup_recovery_blocked_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("startup_recovery_error_message").assertIsDisplayed()
+        composeRule.onNodeWithTag("startup_recovery_retry_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("startup_recovery_retry_button").performClick()
+        assertEquals(1, retryClicks)
+    }
+
+    @Test
+    @Config(qualifiers = "fa-ldrtl")
+    fun startupRecoveryOverlay_persianRtlCorruptedJournal_rendersCleanlyWithLargeFontScale() {
+        var retryClicks = 0
+        composeRule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(density = 2f, fontScale = 1.5f)) {
+                DotHomeTheme {
+                    com.example.ui.components.StartupRecoveryOverlay(
+                        recoveryState = com.example.data.backup.StartupRecoveryState.Failed(
+                            reason = com.example.data.backup.RecoveryFailureReason.CORRUPTED_JOURNAL,
+                            isRetrying = false
+                        ),
+                        onRetryRecovery = { retryClicks++ }
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("startup_recovery_blocked_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("startup_recovery_error_message").assertIsDisplayed()
+        composeRule.onNodeWithTag("startup_recovery_retry_button").performScrollTo().performClick()
+        assertEquals(1, retryClicks)
     }
 }

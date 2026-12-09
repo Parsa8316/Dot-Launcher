@@ -6,7 +6,7 @@ This document separates **implemented optimizations**, **honest feature power/me
 
 ---
 
-## 1. Implemented Optimizations (v1.5.1)
+## 1. Implemented Optimizations (v1.5.2)
 
 - **Zero network & zero storage permissions:** `INTERNET` and `ACCESS_NETWORK_STATE` remain explicitly stripped in `AndroidManifest.xml`; Backup & Restore uses Android's Storage Access Framework (`ACTION_CREATE_DOCUMENT` / `ACTION_OPEN_DOCUMENT`) with zero broad storage permissions. No `WorkManager` jobs, wake locks, or polling loops exist.
 - **Lifecycle-bound passive receivers & widget host:** `ACTION_TIME_TICK`, `ACTION_TIME_CHANGED`, `ACTION_TIMEZONE_CHANGED`, `ACTION_BATTERY_CHANGED`, `LauncherApps.Callback`, and `AppWidgetHost.startListening()` register in `MainActivity.onStart()` and detach/call `stopListening()` in `MainActivity.onStop()`, stopping UI/widget updates while the launcher is not visible.
@@ -20,7 +20,7 @@ This document separates **implemented optimizations**, **honest feature power/me
 
 ---
 
-## 2. Honest Power & Memory Trade-Offs (v1.5.1)
+## 2. Honest Power & Memory Trade-Offs (v1.5.2)
 
 v1.5.x includes two optional Android-integrated capabilities that change the baseline resource profile when a user enables them:
 
@@ -38,13 +38,14 @@ v1.5.x includes two optional Android-integrated capabilities that change the bas
 The following checks run in GitHub Actions / local JVM without a physical device (`clean`, `:app:testDebugUnitTest`, `:app:lint`, `:app:assembleDebug`, and `:app:assembleRelease`):
 
 - **Core & concurrency tests:** `LauncherUnitTests`, `AppIconCacheConcurrencyTest`, `AndroidAppRepositoryConcurrencyTest`, `LauncherComposeUiTest`, `ThemeAndLocalizationTest`.
-- **v1.5.1 Workspace, Widget, Icon Pack, Notification & Backup regression suites:**
+- **v1.5.2 Workspace, Widget, Icon Pack, Notification & Backup Recovery regression suites:**
   - `WorkspaceDatabaseAndMigrationTest`: Room CRUD, multi-page creation/reordering/last-page deletion guard, folder lifecycle, safe transactional folder deletion (exact capacity boundary, full-page abort with zero mutation, duplicate prevention across pages/folders/Dock, destructive mode), uninstalled app cleanup, one-time idempotent legacy DataStore migration, and real SQLite `v1 -> v3` and `v2 -> v3` migrations.
   - `WidgetFlowControllerTest`: Bind-allowed, bind-confirmation-required, configure-activity flow, user cancel/deny/error `deleteAppWidgetId()` cleanup, and widget removal cleanup.
   - `IconPackManagerTest`: Standard & malformed `appfilter.xml` parsing, component & package-level fallback, pack switching invalidating `AppIconCache` global `cacheGeneration`, and active pack uninstall fallback.
   - `NotificationDotStoreTest`: Disabled-by-default zero internal retention (`keysByPackage` cleared), ignored events while disabled with zero resurrection on re-enable, immediate synchronization from already-connected `ActiveNotificationSnapshotProvider`, duplicate-key idempotence, per-package counts, disconnect reset, and permission revocation reset.
-  - `LauncherBackupManagerTest`: Full backup/restore round-trip, oversized (> 2 MB) & corrupt JSON rejection, Room failure preservation, DataStore failure live rollback preserving exact bound `appWidgetId`s, process-death startup recovery via `restore_journal`, obsolete widget ID release strictly after commit, missing app filtering, missing icon pack fallback, and unbound widget placeholders (`needsRebind = true`).
-  - `LauncherV15ComposeUiTest`: Multi-page Home workspace pager, folder overlay dialog (including inline `folder_error_banner` keeping folder open), page manager single-page delete guard, widget picker, icon pack dialog, and Settings controls under Persian (`fa-ldrtl`) RTL and `1.5x` font scale.
+  - `LauncherBackupManagerTest`: Full backup/restore round-trip, oversized (> 2 MB) & corrupt JSON rejection, Room failure preservation, DataStore failure live rollback preserving exact bound `appWidgetId`s, partial rollback failure (DataStore or Room) preserving `restore_journal` intact and reporting honest sanitized diagnostics, idempotent multi-attempt recovery retry, Phase 3 journal-clear failure protecting widget IDs, strict journal schema/field validation, non-destructive v1.5.1 legacy journal recovery, corrupted/unsupported journal preservation without deletion or overwrite, missing app filtering, missing icon pack fallback, and unbound widget placeholders (`needsRebind = true`).
+  - `StartupRecoveryViewModelTest`: Startup recovery gating for `NoPendingRecovery`, `RolledBackInterruptedRestore`, and `RecoveryFailed` (DataStore failure, corrupted journal, unexpected read exception); race prevention ensuring legacy migration, default seeding, and mutations cannot run before verified `StartupRecoveryState.Ready`; safe `retryStartupRecovery()`; and live transition into blocked recovery state when an in-app restore ends with `recoveryPending = true`.
+  - `LauncherV15ComposeUiTest`: Multi-page Home workspace pager, folder overlay dialog (including inline `folder_error_banner` keeping folder open), page manager single-page delete guard, widget picker, icon pack dialog, `StartupRecoveryOverlay` blocked/retry UI in English and Persian (`fa-ldrtl`) RTL with `1.5x` font scale, and Settings controls under Persian RTL.
 
 Automated JVM tests, Android Lint, and debug/unsigned-release builds validate software correctness, schema migrations, and concurrency safety; they do **not** measure physical GPU frame times, real memory PSS, real widget IPC latency, or battery drain.
 
@@ -54,7 +55,7 @@ Automated JVM tests, Android Lint, and debug/unsigned-release builds validate so
 
 ### Prerequisites
 - Physical Android device (Android 12–15 recommended) with USB Debugging or Wireless ADB.
-- Signed Release APK (`com.dotlauncher.app`, `versionName = 1.5.1`, R8 enabled) installed and set as default Home app.
+- Signed Release APK (`com.dotlauncher.app`, `versionName = 1.5.2`, R8 enabled) installed and set as default Home app.
 - For comparative battery tests, lock manual display brightness (e.g., 50%), fixed refresh rate, identical wallpaper, matched widget set (or zero widgets for baseline), matched notification access state (off vs. on documented separately), and unplugged battery state.
 
 ### 4.1 App Startup (Cold & Warm)
@@ -99,8 +100,8 @@ Repeat with Notification Access granted + Notification Dots enabled to quantify 
 ### 4.5 Battery Consumption vs. Stock Launcher
 Run matched 12–24 hour sessions on the same device starting from 100% charge:
 - **Session A:** Stock / default launcher (`<stock.launcher.package>`)
-- **Session B:** Dot Launcher 1.5.1 (Baseline: AMOLED black, 0 widgets, Notification Dots OFF)
-- **Session C (optional):** Dot Launcher 1.5.1 (With widgets + Icon Pack + Notification Dots ON)
+- **Session B:** Dot Launcher 1.5.2 (Baseline: AMOLED black, 0 widgets, Notification Dots OFF)
+- **Session C (optional):** Dot Launcher 1.5.2 (With widgets + Icon Pack + Notification Dots ON)
 
 Before unplugging each session:
 ```bash
@@ -117,7 +118,7 @@ Compare estimated power use (mAh), foreground vs. background CPU time, wakeup/al
 
 ## 5. Actual Measured Results
 
-| Metric | Device / Android Version | Dot Launcher 1.5.1 (Baseline) | Dot Launcher 1.5.1 (Widgets + Dots ON) | Stock Launcher Baseline | Status |
+| Metric | Device / Android Version | Dot Launcher 1.5.2 (Baseline) | Dot Launcher 1.5.2 (Widgets + Dots ON) | Stock Launcher Baseline | Status |
 |---|---|---|---|---|---|
 | Cold / Warm Startup (`TotalTime`) | — | Not yet measured | Not yet measured | Not yet measured | Pending physical device |
 | Multi-Page & Drawer Frame Times (90th/95th ms) | — | Not yet measured | Not yet measured | Not yet measured | Pending physical device |

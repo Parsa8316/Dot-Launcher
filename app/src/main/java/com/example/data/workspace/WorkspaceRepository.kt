@@ -135,7 +135,10 @@ interface WorkspaceRepository {
         buildJournal: (firstPageId: Long, previousWidgetIds: List<Int>) -> RestoreJournalEntity
     ): WorkspaceRestoreCommitResult
 
-    suspend fun rollbackRestoreToSnapshot(snapshot: WorkspaceSnapshot)
+    suspend fun rollbackRestoreToSnapshot(
+        snapshot: WorkspaceSnapshot,
+        clearJournal: Boolean = false
+    )
     suspend fun getRestoreJournal(): RestoreJournalEntity?
     suspend fun clearRestoreJournal()
 
@@ -849,7 +852,10 @@ class RoomWorkspaceRepository(
         }
     }
 
-    override suspend fun rollbackRestoreToSnapshot(snapshot: WorkspaceSnapshot) {
+    override suspend fun rollbackRestoreToSnapshot(
+        snapshot: WorkspaceSnapshot,
+        clearJournal: Boolean
+    ) {
         database.withTransaction {
             dao.clearAllFolderApps()
             dao.clearAllItems()
@@ -918,8 +924,61 @@ class RoomWorkspaceRepository(
                     }
                 }
             }
-            dao.clearRestoreJournal()
+
+            val restoredSnapshot = buildSnapshot(
+                pages = dao.getPagesSync(),
+                items = dao.getAllItemsSync(),
+                folderApps = dao.getAllFolderAppsSync()
+            )
+            if (!snapshotsMatchForRollback(restoredSnapshot, snapshot)) {
+                throw IllegalStateException("Workspace rollback verification failed")
+            }
+
+            if (clearJournal) {
+                dao.clearRestoreJournal()
+            }
         }
+    }
+
+    private fun snapshotsMatchForRollback(
+        actual: WorkspaceSnapshot,
+        expected: WorkspaceSnapshot
+    ): Boolean {
+        if (actual.pages.size != expected.pages.size) return false
+        for (p in expected.pages.indices) {
+            val expPage = expected.pages[p]
+            val actPage = actual.pages[p]
+            if (expPage.id > 0L && actPage.id != expPage.id) return false
+            if (actPage.title != expPage.title) return false
+            if (actPage.items.size != expPage.items.size) return false
+            for (i in expPage.items.indices) {
+                val expItem = expPage.items[i]
+                val actItem = actPage.items[i]
+                if (expItem.id > 0L && actItem.id != expItem.id) return false
+                val itemMatches = when {
+                    expItem is WorkspaceItemModel.AppItem && actItem is WorkspaceItemModel.AppItem ->
+                        actItem.componentKey == expItem.componentKey
+
+                    expItem is WorkspaceItemModel.FolderItem && actItem is WorkspaceItemModel.FolderItem ->
+                        actItem.name == expItem.name && actItem.appComponentKeys == expItem.appComponentKeys
+
+                    expItem is WorkspaceItemModel.WidgetItem && actItem is WorkspaceItemModel.WidgetItem ->
+                        actItem.appWidgetId == expItem.appWidgetId &&
+                            actItem.providerComponent == expItem.providerComponent &&
+                            actItem.label == expItem.label &&
+                            actItem.colSpan == expItem.colSpan.coerceIn(1, 5) &&
+                            actItem.rowSpan == expItem.rowSpan.coerceIn(1, 5) &&
+                            actItem.needsRebind == (
+                                expItem.needsRebind ||
+                                    expItem.appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID
+                                )
+
+                    else -> false
+                }
+                if (!itemMatches) return false
+            }
+        }
+        return true
     }
 
     override suspend fun getRestoreJournal(): RestoreJournalEntity? {

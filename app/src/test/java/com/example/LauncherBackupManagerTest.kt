@@ -490,6 +490,698 @@ class LauncherBackupManagerTest {
         assertNull(workspaceRepo.getRestoreJournal())
     }
 
+    @Test
+    fun restoreFromJson_whenDataStoreRollbackFails_preservesJournalAndReportsFailureHonestly() = runTest {
+        val page1 = workspaceRepo.migrateLegacyHomeIfNeeded(
+            listOf("com.secret.app/SecretActivity"),
+            listOf("com.dock/Orig"),
+            "SecretHomePage"
+        )
+        workspaceRepo.createFolder(page1, "SecretWorkFolder", listOf("com.notes/Main"), setOf("com.dock/Orig"))
+        workspaceRepo.addWidget(page1, 901, "com.weather/LiveWidget", "Weather", 4, 2)
+        prefsRepo.setThemeMode(ThemeMode.DARK)
+        prefsRepo.setActiveHomePageId(page1)
+
+        val snapshotBefore = workspaceRepo.getSnapshot()
+        val alwaysFailingPrefs = object : com.example.data.PreferencesBackupStore {
+            override suspend fun readCurrentPreferences(): LauncherPreferences =
+                prefsRepo.readCurrentPreferences()
+
+            override suspend fun applyRestoredPreferences(
+                restored: LauncherPreferences,
+                firstPageId: Long
+            ) {
+                throw java.io.IOException("Simulated DataStore write failure")
+            }
+        }
+
+        val incomingJson = buildValidBackupJson(
+            pageTitle = "NewPage",
+            appKey = "com.new/Main",
+            themeMode = ThemeMode.LIGHT,
+            accentPalette = AccentPalette.ELECTRIC_BLUE
+        )
+
+        val result = LauncherBackupManager.restoreFromJson(
+            rawJson = incomingJson,
+            installedComponentKeys = setOf("com.secret.app/SecretActivity", "com.notes/Main", "com.new/Main", "com.dock/Orig"),
+            isIconPackInstalled = { false },
+            workspaceRepository = workspaceRepo,
+            preferencesRepository = alwaysFailingPrefs
+        )
+
+        assertTrue(result is BackupRestoreResult.Failure)
+        val failure = result as BackupRestoreResult.Failure
+        assertEquals(BackupErrorType.PERSISTENCE_ERROR, failure.errorType)
+        assertFalse(failure.rollbackSucceeded)
+        assertTrue(failure.recoveryPending)
+        assertEquals(com.example.data.backup.RecoveryFailureReason.DATASTORE_ROLLBACK_FAILED, failure.failureReason)
+        // Diagnostics must preserve original & recovery error stages without exposing sensitive user data
+        assertTrue(failure.detail.contains("phase2_datastore_commit"))
+        assertTrue(failure.detail.contains("datastore_rollback"))
+        assertFalse(failure.detail.contains("SecretWorkFolder"))
+        assertFalse(failure.detail.contains("com.secret.app"))
+
+        // Room rolled back to the previous workspace (including live bound widget ID 901)...
+        val snapshotAfter = workspaceRepo.getSnapshot()
+        assertEquals(snapshotBefore, snapshotAfter)
+        val boundWidget = snapshotAfter.pages.single().items
+            .filterIsInstance<WorkspaceItemModel.WidgetItem>()
+            .single()
+        assertEquals(901, boundWidget.appWidgetId)
+        assertFalse(boundWidget.needsRebind)
+
+        // ...AND Critical: journal MUST remain intact in Room because DataStore rollback failed!
+        val preservedJournal = workspaceRepo.getRestoreJournal()
+        assertTrue(preservedJournal != null)
+    }
+
+    @Test
+    fun restoreFromJson_whenBothDataStoreAndRoomRollbacksFail_preservesJournalAndReportsBothFailed() = runTest {
+        val page1 = workspaceRepo.migrateLegacyHomeIfNeeded(
+            listOf("com.orig/Main"),
+            emptyList(),
+            "OriginalPage"
+        )
+        workspaceRepo.addWidget(page1, 903, "com.clock/Widget", "Clock", 4, 2)
+        prefsRepo.setThemeMode(ThemeMode.DARK)
+        prefsRepo.setActiveHomePageId(page1)
+
+        val alwaysFailingPrefs = object : com.example.data.PreferencesBackupStore {
+            override suspend fun readCurrentPreferences(): LauncherPreferences =
+                prefsRepo.readCurrentPreferences()
+
+            override suspend fun applyRestoredPreferences(restored: LauncherPreferences, firstPageId: Long) {
+                throw java.io.IOException("Simulated DataStore failure")
+            }
+        }
+
+        val failingRoomRollbackRepo = object : com.example.data.workspace.WorkspaceRepository by workspaceRepo {
+            override suspend fun rollbackRestoreToSnapshot(
+                snapshot: com.example.data.workspace.WorkspaceSnapshot,
+                clearJournal: Boolean
+            ) {
+                throw IllegalStateException("Simulated Room rollback failure")
+            }
+        }
+
+        val result = LauncherBackupManager.restoreFromJson(
+            rawJson = buildValidBackupJson("Incoming", "com.new/Main", ThemeMode.LIGHT, AccentPalette.ELECTRIC_BLUE),
+            installedComponentKeys = setOf("com.orig/Main", "com.new/Main"),
+            isIconPackInstalled = { false },
+            workspaceRepository = failingRoomRollbackRepo,
+            preferencesRepository = alwaysFailingPrefs
+        )
+
+        assertTrue(result is BackupRestoreResult.Failure)
+        val failure = result as BackupRestoreResult.Failure
+        assertFalse(failure.rollbackSucceeded)
+        assertTrue(failure.recoveryPending)
+        assertEquals(com.example.data.backup.RecoveryFailureReason.BOTH_STORES_ROLLBACK_FAILED, failure.failureReason)
+        assertTrue(failure.detail.contains("datastore_rollback"))
+        assertTrue(failure.detail.contains("room_rollback"))
+        // Journal MUST remain intact in Room
+        assertTrue(workspaceRepo.getRestoreJournal() != null)
+    }
+
+    @Test
+    fun restoreAndRecover_whenCancelled_rethrowsCancellationAndPreservesJournal() = runTest {
+        val page1 = workspaceRepo.migrateLegacyHomeIfNeeded(listOf("com.orig/Main"), emptyList(), "Home")
+        workspaceRepo.addWidget(page1, 904, "com.clock/Widget", "Clock", 4, 2)
+        prefsRepo.setThemeMode(ThemeMode.DARK)
+        prefsRepo.setActiveHomePageId(page1)
+
+        val cancellingPrefs = object : com.example.data.PreferencesBackupStore {
+            override suspend fun readCurrentPreferences(): LauncherPreferences =
+                prefsRepo.readCurrentPreferences()
+
+            override suspend fun applyRestoredPreferences(restored: LauncherPreferences, firstPageId: Long) {
+                throw kotlinx.coroutines.CancellationException("Simulated coroutine cancellation")
+            }
+        }
+
+        var restoreCancelled = false
+        try {
+            LauncherBackupManager.restoreFromJson(
+                rawJson = buildValidBackupJson("Incoming", "com.orig/Main", ThemeMode.LIGHT, AccentPalette.SOFT_AMBER),
+                installedComponentKeys = setOf("com.orig/Main"),
+                isIconPackInstalled = { false },
+                workspaceRepository = workspaceRepo,
+                preferencesRepository = cancellingPrefs
+            )
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            restoreCancelled = true
+        }
+        assertTrue(restoreCancelled)
+        // Cancellation during Phase 2 MUST leave restore_journal intact for startup recovery
+        val journalAfterRestoreCancel = workspaceRepo.getRestoreJournal()
+        assertTrue(journalAfterRestoreCancel != null)
+
+        var recoverCancelled = false
+        try {
+            LauncherBackupManager.recoverInterruptedRestoreIfNeeded(
+                workspaceRepository = workspaceRepo,
+                preferencesRepository = cancellingPrefs
+            )
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            recoverCancelled = true
+        }
+        assertTrue(recoverCancelled)
+        // Cancellation during recovery MUST preserve restore_journal intact
+        assertEquals(journalAfterRestoreCancel, workspaceRepo.getRestoreJournal())
+    }
+
+    @Test
+    fun restoreFromJson_whenRoomRollbackFails_preservesJournalAndReportsFailureHonestly() = runTest {
+        val page1 = workspaceRepo.migrateLegacyHomeIfNeeded(
+            listOf("com.orig/Main"),
+            emptyList(),
+            "OriginalPage"
+        )
+        workspaceRepo.addWidget(page1, 902, "com.clock/Widget", "Clock", 4, 2)
+        prefsRepo.setThemeMode(ThemeMode.DARK)
+        prefsRepo.setActiveHomePageId(page1)
+
+        var applyCount = 0
+        val failFirstDataStoreWrite = object : com.example.data.PreferencesBackupStore {
+            override suspend fun readCurrentPreferences(): LauncherPreferences =
+                prefsRepo.readCurrentPreferences()
+
+            override suspend fun applyRestoredPreferences(restored: LauncherPreferences, firstPageId: Long) {
+                applyCount++
+                if (applyCount == 1) {
+                    throw java.io.IOException("Simulated Phase 2 DataStore failure")
+                }
+                prefsRepo.applyRestoredPreferences(restored, firstPageId)
+            }
+        }
+
+        val failingRoomRollbackRepo = object : com.example.data.workspace.WorkspaceRepository by workspaceRepo {
+            override suspend fun rollbackRestoreToSnapshot(
+                snapshot: com.example.data.workspace.WorkspaceSnapshot,
+                clearJournal: Boolean
+            ) {
+                throw IllegalStateException("Simulated Room rollback failure")
+            }
+        }
+
+        val result = LauncherBackupManager.restoreFromJson(
+            rawJson = buildValidBackupJson("Incoming", "com.new/Main", ThemeMode.LIGHT, AccentPalette.SOFT_AMBER),
+            installedComponentKeys = setOf("com.orig/Main", "com.new/Main"),
+            isIconPackInstalled = { false },
+            workspaceRepository = failingRoomRollbackRepo,
+            preferencesRepository = failFirstDataStoreWrite
+        )
+
+        assertTrue(result is BackupRestoreResult.Failure)
+        val failure = result as BackupRestoreResult.Failure
+        assertFalse(failure.rollbackSucceeded)
+        assertTrue(failure.recoveryPending)
+        assertEquals(com.example.data.backup.RecoveryFailureReason.ROOM_ROLLBACK_FAILED, failure.failureReason)
+        assertTrue(failure.detail.contains("phase2_datastore_commit"))
+        assertTrue(failure.detail.contains("room_rollback"))
+        // Journal MUST remain intact in Room
+        assertTrue(workspaceRepo.getRestoreJournal() != null)
+    }
+
+    @Test
+    fun recoverInterruptedRestore_whenDataStoreRollbackFails_keepsJournalIntactAndAllowsCleanRetry() = runTest {
+        val (snapshotBefore, prefsBefore) = seedInterruptedRestoreJournal(
+            pageTitle = "BeforeCrash",
+            widgetId = 911
+        )
+
+        val failingPrefs = object : com.example.data.PreferencesBackupStore {
+            override suspend fun readCurrentPreferences(): LauncherPreferences =
+                prefsRepo.readCurrentPreferences()
+
+            override suspend fun applyRestoredPreferences(restored: LauncherPreferences, firstPageId: Long) {
+                throw java.io.IOException("Simulated DataStore recovery failure")
+            }
+        }
+
+        val firstAttempt = LauncherBackupManager.recoverInterruptedRestoreIfNeeded(
+            workspaceRepository = workspaceRepo,
+            preferencesRepository = failingPrefs
+        )
+        assertTrue(firstAttempt is com.example.data.backup.RestoreRecoveryResult.RecoveryFailed)
+        val failed = firstAttempt as com.example.data.backup.RestoreRecoveryResult.RecoveryFailed
+        assertEquals(com.example.data.backup.RecoveryFailureReason.DATASTORE_ROLLBACK_FAILED, failed.reason)
+        assertTrue(failed.journalPreserved)
+        // Journal must still exist in Room
+        assertTrue(workspaceRepo.getRestoreJournal() != null)
+
+        // Retry with healthy DataStore must succeed cleanly and restore both stores
+        val retryAttempt = LauncherBackupManager.recoverInterruptedRestoreIfNeeded(
+            workspaceRepository = workspaceRepo,
+            preferencesRepository = prefsRepo
+        )
+        assertEquals(com.example.data.backup.RestoreRecoveryResult.RolledBackInterruptedRestore, retryAttempt)
+        assertEquals(snapshotBefore, workspaceRepo.getSnapshot())
+        assertEquals(prefsBefore, prefsRepo.readCurrentPreferences())
+        assertNull(workspaceRepo.getRestoreJournal())
+    }
+
+    @Test
+    fun recoverInterruptedRestore_whenRoomRollbackFails_keepsJournalAndRetryIsIdempotentWithoutDuplicates() = runTest {
+        val (snapshotBefore, prefsBefore) = seedInterruptedRestoreJournal(
+            pageTitle = "IdempotentHome",
+            widgetId = 912
+        )
+
+        val failingRoomRollbackRepo = object : com.example.data.workspace.WorkspaceRepository by workspaceRepo {
+            override suspend fun rollbackRestoreToSnapshot(
+                snapshot: com.example.data.workspace.WorkspaceSnapshot,
+                clearJournal: Boolean
+            ) {
+                throw IllegalStateException("Simulated SQLite rollback failure")
+            }
+        }
+
+        val firstAttempt = LauncherBackupManager.recoverInterruptedRestoreIfNeeded(
+            workspaceRepository = failingRoomRollbackRepo,
+            preferencesRepository = prefsRepo
+        )
+        assertTrue(firstAttempt is com.example.data.backup.RestoreRecoveryResult.RecoveryFailed)
+        val failed = firstAttempt as com.example.data.backup.RestoreRecoveryResult.RecoveryFailed
+        assertEquals(com.example.data.backup.RecoveryFailureReason.ROOM_ROLLBACK_FAILED, failed.reason)
+        assertTrue(failed.journalPreserved)
+        assertTrue(workspaceRepo.getRestoreJournal() != null)
+
+        // Retry #2 (healthy Room): DataStore was already restored in attempt #1; retrying must be idempotent
+        val secondAttempt = LauncherBackupManager.recoverInterruptedRestoreIfNeeded(
+            workspaceRepository = workspaceRepo,
+            preferencesRepository = prefsRepo
+        )
+        assertEquals(com.example.data.backup.RestoreRecoveryResult.RolledBackInterruptedRestore, secondAttempt)
+
+        val restoredSnap = workspaceRepo.getSnapshot()
+        assertEquals(snapshotBefore, restoredSnap)
+        assertEquals(1, restoredSnap.pages.size)
+        assertEquals(snapshotBefore.pages.single().items.size, restoredSnap.pages.single().items.size)
+        assertEquals(prefsBefore, prefsRepo.readCurrentPreferences())
+        assertNull(workspaceRepo.getRestoreJournal())
+
+        // Retry #3: idempotent NoPendingRecovery
+        val thirdAttempt = LauncherBackupManager.recoverInterruptedRestoreIfNeeded(
+            workspaceRepository = workspaceRepo,
+            preferencesRepository = prefsRepo
+        )
+        assertEquals(com.example.data.backup.RestoreRecoveryResult.NoPendingRecovery, thirdAttempt)
+    }
+
+    @Test
+    fun rollbackRestoreToSnapshot_defaultClearJournalFalse_preservesJournalUntilExplicitlyCleared() = runTest {
+        val (snapshotBefore, _) = seedInterruptedRestoreJournal(
+            pageTitle = "KeepJournalPage",
+            widgetId = 913
+        )
+        assertTrue(workspaceRepo.getRestoreJournal() != null)
+
+        // Default clearJournal = false must keep restore_journal intact
+        workspaceRepo.rollbackRestoreToSnapshot(snapshotBefore)
+        assertEquals(snapshotBefore, workspaceRepo.getSnapshot())
+        assertTrue(workspaceRepo.getRestoreJournal() != null)
+
+        // Explicit clearJournal = true clears it atomically inside Room transaction
+        workspaceRepo.rollbackRestoreToSnapshot(snapshotBefore, clearJournal = true)
+        assertEquals(snapshotBefore, workspaceRepo.getSnapshot())
+        assertNull(workspaceRepo.getRestoreJournal())
+    }
+
+    @Test
+    fun restoreFromJson_whenPhase3JournalClearFailsAndRollbackFails_doesNotReleaseOldWidgetIds() = runTest {
+        val page1 = workspaceRepo.migrateLegacyHomeIfNeeded(listOf("com.orig/Main"), emptyList(), "Home")
+        workspaceRepo.addWidget(page1, 955, "com.w/Widget", "W", 4, 2)
+        prefsRepo.setActiveHomePageId(page1)
+
+        val failingClearAndRollbackRepo = object : com.example.data.workspace.WorkspaceRepository by workspaceRepo {
+            override suspend fun clearRestoreJournal() {
+                throw IllegalStateException("Simulated Phase 3 journal clear failure")
+            }
+
+            override suspend fun rollbackRestoreToSnapshot(
+                snapshot: com.example.data.workspace.WorkspaceSnapshot,
+                clearJournal: Boolean
+            ) {
+                throw IllegalStateException("Simulated rollback failure after Phase 3 error")
+            }
+        }
+
+        val releasedWidgets = mutableListOf<Int>()
+        val result = LauncherBackupManager.restoreFromJson(
+            rawJson = buildValidBackupJson("Restored", "com.orig/Main", ThemeMode.LIGHT, AccentPalette.ELECTRIC_BLUE),
+            installedComponentKeys = setOf("com.orig/Main"),
+            isIconPackInstalled = { false },
+            workspaceRepository = failingClearAndRollbackRepo,
+            preferencesRepository = prefsRepo
+        )
+        if (result is BackupRestoreResult.Success) {
+            releasedWidgets += result.previousWidgetIdsToRelease
+        }
+
+        assertTrue(result is BackupRestoreResult.Failure)
+        val failure = result as BackupRestoreResult.Failure
+        assertFalse(failure.rollbackSucceeded)
+        assertTrue(failure.recoveryPending)
+        assertTrue(releasedWidgets.isEmpty())
+        assertTrue(workspaceRepo.getRestoreJournal() != null)
+    }
+
+    @Test
+    fun recoverInterruptedRestore_whenWorkspaceOrPreferencesJsonMalformed_preservesJournal() = runTest {
+        val validPrefsJson = buildJournalPreferencesJson(LauncherPreferences(hasInitializedDefaults = true))
+        val validWorkspaceJson = LauncherBackupManager.encodeExactSnapshot(
+            com.example.data.workspace.WorkspaceSnapshot(isLoaded = true, pages = emptyList())
+        )
+
+        // 1. Malformed workspace JSON
+        val badWorkspaceJournal = com.example.data.workspace.RestoreJournalEntity(
+            phase = com.example.data.workspace.RestoreJournalPhase.ROOM_COMMITTED,
+            previousWorkspaceJson = "{ truncated json",
+            previousPreferencesJson = validPrefsJson,
+            targetPreferencesJson = "{}",
+            previousWidgetIdsCsv = "",
+            createdAtEpochMs = 1234L
+        )
+        db.workspaceDao().upsertRestoreJournal(badWorkspaceJournal)
+
+        val res1 = LauncherBackupManager.recoverInterruptedRestoreIfNeeded(workspaceRepo, prefsRepo)
+        assertTrue(res1 is com.example.data.backup.RestoreRecoveryResult.RecoveryFailed)
+        val fail1 = res1 as com.example.data.backup.RestoreRecoveryResult.RecoveryFailed
+        assertEquals(com.example.data.backup.RecoveryFailureReason.CORRUPTED_JOURNAL, fail1.reason)
+        assertTrue(fail1.journalPreserved)
+        assertEquals(badWorkspaceJournal, workspaceRepo.getRestoreJournal())
+
+        // 2. Malformed preferences JSON
+        val badPrefsJournal = badWorkspaceJournal.copy(
+            previousWorkspaceJson = validWorkspaceJson,
+            previousPreferencesJson = "not-json-at-all"
+        )
+        db.workspaceDao().upsertRestoreJournal(badPrefsJournal)
+
+        val res2 = LauncherBackupManager.recoverInterruptedRestoreIfNeeded(workspaceRepo, prefsRepo)
+        assertTrue(res2 is com.example.data.backup.RestoreRecoveryResult.RecoveryFailed)
+        val fail2 = res2 as com.example.data.backup.RestoreRecoveryResult.RecoveryFailed
+        assertEquals(com.example.data.backup.RecoveryFailureReason.CORRUPTED_JOURNAL, fail2.reason)
+        assertTrue(fail2.journalPreserved)
+        assertEquals(badPrefsJournal, workspaceRepo.getRestoreJournal())
+    }
+
+    @Test
+    fun recoverInterruptedRestore_whenJournalHasMissingFieldsInvalidIdsOrInconsistentData_preservesJournal() = runTest {
+        val validPrefsJson = buildJournalPreferencesJson(
+            LauncherPreferences(hasInitializedDefaults = true, activeHomePageId = 1L)
+        )
+        val validWorkspaceJson = """
+            {
+              "journalSchemaVersion": 1,
+              "pages": [
+                {
+                  "id": 1,
+                  "title": "Home",
+                  "sortOrder": 0,
+                  "items": [
+                    { "id": 10, "type": "APP", "sortOrder": 0, "componentKey": "com.a/Main" }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val corruptedCases = listOf(
+            // Missing pages array
+            com.example.data.workspace.RestoreJournalEntity(
+                phase = com.example.data.workspace.RestoreJournalPhase.ROOM_COMMITTED,
+                previousWorkspaceJson = """{"journalSchemaVersion":1}""",
+                previousPreferencesJson = validPrefsJson,
+                targetPreferencesJson = "{}",
+                previousWidgetIdsCsv = "",
+                createdAtEpochMs = 1L
+            ),
+            // Unknown item type
+            com.example.data.workspace.RestoreJournalEntity(
+                phase = com.example.data.workspace.RestoreJournalPhase.ROOM_COMMITTED,
+                previousWorkspaceJson = """
+                    {"journalSchemaVersion":1,"pages":[{"id":1,"title":"Home","sortOrder":0,"items":[{"id":10,"type":"UNKNOWN","sortOrder":0}]}]}
+                """.trimIndent(),
+                previousPreferencesJson = validPrefsJson,
+                targetPreferencesJson = "{}",
+                previousWidgetIdsCsv = "",
+                createdAtEpochMs = 2L
+            ),
+            // Duplicate item IDs
+            com.example.data.workspace.RestoreJournalEntity(
+                phase = com.example.data.workspace.RestoreJournalPhase.ROOM_COMMITTED,
+                previousWorkspaceJson = """
+                    {"journalSchemaVersion":1,"pages":[{"id":1,"title":"Home","sortOrder":0,"items":[
+                      {"id":10,"type":"APP","sortOrder":0,"componentKey":"com.a/A"},
+                      {"id":10,"type":"APP","sortOrder":1,"componentKey":"com.b/B"}
+                    ]}]}
+                """.trimIndent(),
+                previousPreferencesJson = validPrefsJson,
+                targetPreferencesJson = "{}",
+                previousWidgetIdsCsv = "",
+                createdAtEpochMs = 3L
+            ),
+            // Inconsistent bound widget (needsRebind = false with INVALID_APPWIDGET_ID)
+            com.example.data.workspace.RestoreJournalEntity(
+                phase = com.example.data.workspace.RestoreJournalPhase.ROOM_COMMITTED,
+                previousWorkspaceJson = """
+                    {"journalSchemaVersion":1,"pages":[{"id":1,"title":"Home","sortOrder":0,"items":[
+                      {"id":10,"type":"WIDGET","sortOrder":0,"appWidgetId":0,"providerComponent":"com.w/W","label":"W","colSpan":4,"rowSpan":2,"needsRebind":false}
+                    ]}]}
+                """.trimIndent(),
+                previousPreferencesJson = validPrefsJson,
+                targetPreferencesJson = "{}",
+                previousWidgetIdsCsv = "",
+                createdAtEpochMs = 4L
+            ),
+            // Inconsistent activeHomePageId referencing non-existent page
+            com.example.data.workspace.RestoreJournalEntity(
+                phase = com.example.data.workspace.RestoreJournalPhase.ROOM_COMMITTED,
+                previousWorkspaceJson = validWorkspaceJson,
+                previousPreferencesJson = buildJournalPreferencesJson(
+                    LauncherPreferences(hasInitializedDefaults = true, activeHomePageId = 999L)
+                ),
+                targetPreferencesJson = "{}",
+                previousWidgetIdsCsv = "",
+                createdAtEpochMs = 5L
+            ),
+            // Missing required preferences field (hasInitializedDefaults)
+            com.example.data.workspace.RestoreJournalEntity(
+                phase = com.example.data.workspace.RestoreJournalPhase.ROOM_COMMITTED,
+                previousWorkspaceJson = validWorkspaceJson,
+                previousPreferencesJson = org.json.JSONObject(validPrefsJson)
+                    .apply { remove("hasInitializedDefaults") }
+                    .toString(),
+                targetPreferencesJson = "{}",
+                previousWidgetIdsCsv = "",
+                createdAtEpochMs = 6L
+            ),
+            // Invalid previousWidgetIdsCsv token
+            com.example.data.workspace.RestoreJournalEntity(
+                phase = com.example.data.workspace.RestoreJournalPhase.ROOM_COMMITTED,
+                previousWorkspaceJson = validWorkspaceJson,
+                previousPreferencesJson = validPrefsJson,
+                targetPreferencesJson = "{}",
+                previousWidgetIdsCsv = "101,corrupt_id",
+                createdAtEpochMs = 7L
+            )
+        )
+
+        corruptedCases.forEach { journal ->
+            db.workspaceDao().upsertRestoreJournal(journal)
+            val result = LauncherBackupManager.recoverInterruptedRestoreIfNeeded(workspaceRepo, prefsRepo)
+            assertTrue("Expected RecoveryFailed for case ${journal.createdAtEpochMs}", result is com.example.data.backup.RestoreRecoveryResult.RecoveryFailed)
+            val failed = result as com.example.data.backup.RestoreRecoveryResult.RecoveryFailed
+            assertEquals(com.example.data.backup.RecoveryFailureReason.CORRUPTED_JOURNAL, failed.reason)
+            assertTrue(failed.journalPreserved)
+            assertEquals(
+                "Journal must not be deleted for case ${journal.createdAtEpochMs}",
+                journal,
+                workspaceRepo.getRestoreJournal()
+            )
+        }
+    }
+
+    @Test
+    fun recoverInterruptedRestore_whenJournalHasUnsupportedVersionOrPhase_preservesJournal() = runTest {
+        val validPrefsJson = buildJournalPreferencesJson(LauncherPreferences(hasInitializedDefaults = true))
+        val validWorkspaceJson = LauncherBackupManager.encodeExactSnapshot(
+            com.example.data.workspace.WorkspaceSnapshot(isLoaded = true, pages = emptyList())
+        )
+
+        val unsupportedVersionJournal = com.example.data.workspace.RestoreJournalEntity(
+            phase = com.example.data.workspace.RestoreJournalPhase.ROOM_COMMITTED,
+            previousWorkspaceJson = """{"journalSchemaVersion":99,"pages":[]}""",
+            previousPreferencesJson = validPrefsJson,
+            targetPreferencesJson = "{}",
+            previousWidgetIdsCsv = "",
+            createdAtEpochMs = 2001L
+        )
+        db.workspaceDao().upsertRestoreJournal(unsupportedVersionJournal)
+
+        val resVersion = LauncherBackupManager.recoverInterruptedRestoreIfNeeded(workspaceRepo, prefsRepo)
+        assertTrue(resVersion is com.example.data.backup.RestoreRecoveryResult.RecoveryFailed)
+        assertEquals(
+            com.example.data.backup.RecoveryFailureReason.UNSUPPORTED_JOURNAL_VERSION,
+            (resVersion as com.example.data.backup.RestoreRecoveryResult.RecoveryFailed).reason
+        )
+        assertEquals(unsupportedVersionJournal, workspaceRepo.getRestoreJournal())
+
+        val unsupportedPhaseJournal = com.example.data.workspace.RestoreJournalEntity(
+            phase = "FUTURE_PHASE_V2",
+            previousWorkspaceJson = validWorkspaceJson,
+            previousPreferencesJson = validPrefsJson,
+            targetPreferencesJson = "{}",
+            previousWidgetIdsCsv = "",
+            createdAtEpochMs = 2002L
+        )
+        db.workspaceDao().upsertRestoreJournal(unsupportedPhaseJournal)
+
+        val resPhase = LauncherBackupManager.recoverInterruptedRestoreIfNeeded(workspaceRepo, prefsRepo)
+        assertTrue(resPhase is com.example.data.backup.RestoreRecoveryResult.RecoveryFailed)
+        assertEquals(
+            com.example.data.backup.RecoveryFailureReason.UNSUPPORTED_JOURNAL_VERSION,
+            (resPhase as com.example.data.backup.RestoreRecoveryResult.RecoveryFailed).reason
+        )
+        assertEquals(unsupportedPhaseJournal, workspaceRepo.getRestoreJournal())
+    }
+
+    @Test
+    fun recoverInterruptedRestore_withLegacyV151JournalWithoutSchemaVersion_migratesNonDestructivelyAndRecovers() = runTest {
+        val page1 = workspaceRepo.migrateLegacyHomeIfNeeded(listOf("com.orig/Main"), emptyList(), "LegacyHome")
+        workspaceRepo.addWidget(page1, 933, "com.clock/Widget", "Clock", 4, 2)
+        prefsRepo.setThemeMode(ThemeMode.DARK)
+        prefsRepo.setActiveHomePageId(page1)
+
+        val snapshotBefore = workspaceRepo.getSnapshot()
+        val prefsBefore = prefsRepo.readCurrentPreferences()
+
+        // Strip journalSchemaVersion to simulate an authentic v1.5.1 journal row
+        val legacyWorkspaceJson = org.json.JSONObject(LauncherBackupManager.encodeExactSnapshot(snapshotBefore))
+            .apply { remove("journalSchemaVersion") }
+            .toString()
+        val legacyPrefsJson = org.json.JSONObject(buildJournalPreferencesJson(prefsBefore))
+            .apply { remove("journalSchemaVersion") }
+            .toString()
+
+        workspaceRepo.applyRestoreWithJournal(
+            pages = listOf(
+                com.example.data.workspace.RestorePageSpec(
+                    title = "InterruptedPage",
+                    items = emptyList()
+                )
+            )
+        ) { _, prevIds ->
+            com.example.data.workspace.RestoreJournalEntity(
+                phase = com.example.data.workspace.RestoreJournalPhase.ROOM_COMMITTED,
+                previousWorkspaceJson = legacyWorkspaceJson,
+                previousPreferencesJson = legacyPrefsJson,
+                targetPreferencesJson = "{}",
+                previousWidgetIdsCsv = prevIds.joinToString(","),
+                createdAtEpochMs = 3000L
+            )
+        }
+        prefsRepo.setThemeMode(ThemeMode.LIGHT)
+
+        val recovery = LauncherBackupManager.recoverInterruptedRestoreIfNeeded(workspaceRepo, prefsRepo)
+        assertEquals(com.example.data.backup.RestoreRecoveryResult.RolledBackInterruptedRestore, recovery)
+        assertEquals(snapshotBefore, workspaceRepo.getSnapshot())
+        assertEquals(prefsBefore, prefsRepo.readCurrentPreferences())
+        assertNull(workspaceRepo.getRestoreJournal())
+    }
+
+    @Test
+    fun restoreFromJson_whenCorruptedJournalExists_abortsWithoutOverwritingCorruptedJournal() = runTest {
+        val corruptedJournal = com.example.data.workspace.RestoreJournalEntity(
+            phase = com.example.data.workspace.RestoreJournalPhase.ROOM_COMMITTED,
+            previousWorkspaceJson = "{corrupted_snapshot_payload",
+            previousPreferencesJson = "{corrupted_prefs_payload",
+            targetPreferencesJson = "{}",
+            previousWidgetIdsCsv = "",
+            createdAtEpochMs = 4000L
+        )
+        db.workspaceDao().upsertRestoreJournal(corruptedJournal)
+
+        val result = LauncherBackupManager.restoreFromJson(
+            rawJson = buildValidBackupJson("ShouldNotApply", "com.new/Main", ThemeMode.LIGHT, AccentPalette.ELECTRIC_BLUE),
+            installedComponentKeys = setOf("com.new/Main"),
+            isIconPackInstalled = { false },
+            workspaceRepository = workspaceRepo,
+            preferencesRepository = prefsRepo
+        )
+
+        assertTrue(result is BackupRestoreResult.Failure)
+        val failure = result as BackupRestoreResult.Failure
+        assertEquals(BackupErrorType.PERSISTENCE_ERROR, failure.errorType)
+        assertFalse(failure.rollbackSucceeded)
+        assertTrue(failure.recoveryPending)
+        assertEquals(com.example.data.backup.RecoveryFailureReason.CORRUPTED_JOURNAL, failure.failureReason)
+        // Corrupted journal must remain untouched (never overwritten by a new restore)
+        assertEquals(corruptedJournal, workspaceRepo.getRestoreJournal())
+    }
+
+    private suspend fun seedInterruptedRestoreJournal(
+        pageTitle: String,
+        widgetId: Int
+    ): Pair<com.example.data.workspace.WorkspaceSnapshot, LauncherPreferences> {
+        val page1 = workspaceRepo.migrateLegacyHomeIfNeeded(
+            listOf("com.orig/Main"),
+            listOf("com.dock/Orig"),
+            pageTitle
+        )
+        workspaceRepo.createFolder(page1, "Tools", listOf("com.calc/Main"), setOf("com.dock/Orig"))
+        workspaceRepo.addWidget(page1, widgetId, "com.clock/LiveClock", "Live Clock", 4, 2)
+        prefsRepo.setThemeMode(ThemeMode.DARK)
+        prefsRepo.setAccentPalette(AccentPalette.NOTHING_RED)
+        prefsRepo.saveDockComponents(listOf("com.dock/Orig"))
+        prefsRepo.setActiveHomePageId(page1)
+
+        val snapshotBefore = workspaceRepo.getSnapshot()
+        val prefsBefore = prefsRepo.readCurrentPreferences()
+
+        val prevWorkspaceJson = LauncherBackupManager.encodeExactSnapshot(snapshotBefore)
+        val prevPrefsJson = buildJournalPreferencesJson(prefsBefore)
+
+        workspaceRepo.applyRestoreWithJournal(
+            pages = listOf(
+                com.example.data.workspace.RestorePageSpec(
+                    title = "UnfinishedRestorePage",
+                    items = listOf(com.example.data.workspace.RestoreItemSpec.App("com.new/Main"))
+                )
+            )
+        ) { _, prevWidgetIds ->
+            com.example.data.workspace.RestoreJournalEntity(
+                phase = com.example.data.workspace.RestoreJournalPhase.ROOM_COMMITTED,
+                previousWorkspaceJson = prevWorkspaceJson,
+                previousPreferencesJson = prevPrefsJson,
+                targetPreferencesJson = "{}",
+                previousWidgetIdsCsv = prevWidgetIds.joinToString(","),
+                createdAtEpochMs = 1500L
+            )
+        }
+        prefsRepo.setThemeMode(ThemeMode.LIGHT)
+        return snapshotBefore to prefsBefore
+    }
+
+    private fun buildJournalPreferencesJson(prefs: LauncherPreferences): String {
+        val exported = LauncherBackupManager.exportToJson(
+            preferences = prefs,
+            workspace = com.example.data.workspace.WorkspaceSnapshot(isLoaded = true, pages = emptyList())
+        )
+        return org.json.JSONObject(exported)
+            .getJSONObject("preferences")
+            .apply {
+                put("journalSchemaVersion", com.example.data.backup.JOURNAL_SCHEMA_VERSION)
+                put("homePinnedComponents", org.json.JSONArray(prefs.homePinnedComponents))
+                put("hasInitializedDefaults", prefs.hasInitializedDefaults)
+                put("activeHomePageId", prefs.activeHomePageId)
+            }
+            .toString()
+    }
+
     private fun buildValidBackupJson(
         pageTitle: String,
         appKey: String,
@@ -499,7 +1191,7 @@ class LauncherBackupManagerTest {
         return """
             {
               "schemaVersion": 1,
-              "appVersion": "1.5.1",
+              "appVersion": "1.5.2",
               "exportedAtEpochMs": 1700000000000,
               "preferences": {
                 "themeMode": "${themeMode.name}",

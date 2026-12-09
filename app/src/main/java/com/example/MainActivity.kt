@@ -345,13 +345,17 @@ class MainActivity : ComponentActivity() {
                 }
 
                 is BackupRestoreResult.Failure -> {
-                    val msgRes = when (res.errorType) {
-                        BackupErrorType.FILE_TOO_LARGE -> R.string.backup_import_too_large
-                        BackupErrorType.UNSUPPORTED_SCHEMA_VERSION -> R.string.backup_import_unsupported_version
-                        BackupErrorType.INVALID_JSON,
-                        BackupErrorType.VALIDATION_FAILED -> R.string.backup_import_invalid
-                        BackupErrorType.PERSISTENCE_ERROR -> R.string.backup_import_restore_failed
-                        BackupErrorType.IO_ERROR -> R.string.backup_import_failed
+                    val msgRes = if (res.recoveryPending) {
+                        R.string.backup_import_recovery_pending
+                    } else {
+                        when (res.errorType) {
+                            BackupErrorType.FILE_TOO_LARGE -> R.string.backup_import_too_large
+                            BackupErrorType.UNSUPPORTED_SCHEMA_VERSION -> R.string.backup_import_unsupported_version
+                            BackupErrorType.INVALID_JSON,
+                            BackupErrorType.VALIDATION_FAILED -> R.string.backup_import_invalid
+                            BackupErrorType.PERSISTENCE_ERROR -> R.string.backup_import_restore_failed
+                            BackupErrorType.IO_ERROR -> R.string.backup_import_failed
+                        }
                     }
                     viewModel.showMessage(getString(msgRes))
                 }

@@ -1,14 +1,14 @@
-# Dot Launcher 1.5.1 — Architecture & Engineering Reference
+# Dot Launcher 1.5.2 — Architecture & Engineering Reference
 
 **Package / Application ID:** `com.dotlauncher.app` (`namespace = "com.example"`)  
-**Version:** `1.5.1` (`versionCode = 5`)  
+**Version:** `1.5.2` (`versionCode = 6`)  
 **SDK:** `minSdk = 24`, `targetSdk = 36`, Kotlin + Jetpack Compose + Material 3 + Room + DataStore
 
 ---
 
 ## 1. High-Level Architecture
 
-Dot Launcher 1.5.1 extends the v1.2.0 unidirectional MVVM architecture with five modular subsystems hardened for data safety, privacy, and crash recovery while keeping hot UI paths isolated from unnecessary recompositions:
+Dot Launcher 1.5.2 extends the v1.2.0 unidirectional MVVM architecture with five modular subsystems hardened for data safety, privacy, and crash recovery while keeping hot UI paths isolated from unnecessary recompositions:
 
 - **Preferences (`LauncherPreferencesRepository` / `PreferencesBackupStore`, DataStore):** Theme, accent palette, Dynamic Color, grid/icon/clock/gesture settings, Dock pins, Hidden apps, selected Icon Pack package, Notification Dots toggle, active Home page ID, and legacy migration flags.
 - **Home Workspace (`WorkspaceDatabase` + `RoomWorkspaceRepository`, Room):** Persistent multi-page Home layout, Home Folders, Native App Widget placements, and the durable `restore_journal` table.
@@ -33,7 +33,7 @@ Dot Launcher 1.5.1 extends the v1.2.0 unidirectional MVVM architecture with five
 ### Migrations
 - **Room `MIGRATION_1_2`:** Explicit non-destructive SQL migration adding `widgetLabel TEXT` and `needsRebind INTEGER NOT NULL DEFAULT 0` to `workspace_items` so existing v1 databases upgrade cleanly without `fallbackToDestructiveMigration()`.
 - **Room `MIGRATION_2_3`:** Explicit non-destructive SQL migration creating `restore_journal` without modifying any existing user workspace tables.
-- **One-Time Legacy DataStore Migration (`migrateLegacyHomeIfNeeded`):** Runs inside a single Room `withTransaction` block (gated behind startup restore recovery so an interrupted restore is always rolled back before legacy checks run). If no pages exist yet, creates Page 1 (`Home`) and imports deduplicated `homePinnedComponents` from DataStore while preserving Dock pins and hidden apps untouched. Subsequent calls are strictly idempotent no-ops.
+- **One-Time Legacy DataStore Migration (`migrateLegacyHomeIfNeeded`):** Runs inside a single Room `withTransaction` block and is strictly gated behind verified startup recovery (`StartupRecoveryState.Ready`). Neither legacy migration nor initial default workspace seeding can run before recovery succeeds or while recovery is blocked/failed. If no pages exist yet after recovery completes, creates Page 1 (`Home`) and imports deduplicated `homePinnedComponents` from DataStore while preserving Dock pins and hidden apps untouched. Subsequent calls are strictly idempotent no-ops.
 
 ### Invariants Enforced Atomically
 - Duplicate app placement across Home pages, Home folders, and Dock is prevented (`addAppToPage`, `addAppToFolder`, `mergeAppsIntoFolder`, `deleteFolder`).
@@ -96,15 +96,32 @@ Dot Launcher 1.5.1 extends the v1.2.0 unidirectional MVVM architecture with five
 - **Pre-Mutation Validation:**
   - Enforces a hard **2 MB** (`MAX_BACKUP_SIZE_BYTES = 2 * 1024 * 1024`) input cap before decoding.
   - Rejects unknown/unsupported `schemaVersion`, malformed JSON, missing/empty pages, unknown item types, invalid widget spans, or corrupted fields **before touching Room or DataStore**.
-- **Two-Phase Coordinated Persistence & Recovery (`restore_journal`):**
-  - Because Android Room (SQLite) and Jetpack DataStore (protobuf file) are separate storage engines, they do not share a single cross-store ACID transaction. Instead, `LauncherBackupManager.restoreFromJson()` implements a durable two-phase commit with automatic rollback and crash recovery:
-    1. **Capture before-images:** Reads the exact pre-restore `WorkspaceSnapshot` (including exact page/item IDs and live bound `appWidgetId`s) and pre-restore `LauncherPreferences`.
-    2. **Phase 1 (Room atomic transaction):** Replaces the Room workspace and persists a singleton `RestoreJournalEntity` (`phase = ROOM_COMMITTED`) containing the before-images inside one SQLite `withTransaction`. If Room fails, DataStore and bound widget IDs remain untouched.
-    3. **Phase 2 (DataStore commit):** Applies restored preferences to DataStore. If DataStore fails, live rollback immediately restores the pre-restore preferences and rolls Room back to the exact pre-restore snapshot (preserving live bound `appWidgetId`s and `needsRebind = false`) and clears `restore_journal`.
-    4. **Phase 3 (Finalize):** Clears `restore_journal`. If journal clearing fails, live rollback restores both stores.
-    5. **Phase 4 (Widget host cleanup):** Returns `previousWidgetIdsToRelease` **only** when Phases 1–3 all succeed; `MainActivity` invokes `widgetHostBridge.deleteAppWidgetId()` strictly on `BackupRestoreResult.Success`.
-  - **Process-Death Startup Recovery:** On launch, `LauncherViewModel` executes `LauncherBackupManager.recoverInterruptedRestoreIfNeeded()` before running legacy workspace migration. If an uncommitted `restore_journal` row exists after a crash between Phase 1 and Phase 3, both DataStore and Room (with original bound `appWidgetId`s) are rolled back cleanly and the journal is cleared.
-  - **Residual Limitation (Honesty):** If the device suffers catastrophic I/O failure during rollback itself (e.g., full/corrupted disk preventing both DataStore and SQLite writes), recovery reports `RecoveryFailed` and preserves the journal so recovery can retry on the next launch once storage is healthy.
+- **Journal-Based Compensating Recovery Across Room & DataStore (`restore_journal`):**
+  - **Honest Cross-Store Atomicity Note:** Android Room (SQLite) and Jetpack DataStore (protobuf file) are separate persistence systems and **do not** share a true cross-store ACID transaction. Instead, `LauncherBackupManager` implements a durable journal-based compensating transaction with verified rollback and strict startup gating:
+    1. **Phase 0a (Pre-check existing journal):** Inspects `restore_journal` before mutating either store. If a valid pending journal exists from an interrupted restore, recovers it first; if a corrupted or unrecoverable journal exists, aborts immediately without overwriting it (`recoveryPending = true`).
+    2. **Phase 0b (Capture before-images):** Reads the exact pre-restore `WorkspaceSnapshot` (including exact page/item IDs and live bound `appWidgetId`s) and pre-restore `LauncherPreferences`, encoding them with explicit `journalSchemaVersion = 1`.
+    3. **Phase 1 (Room atomic transaction):** Replaces the Room workspace and persists the singleton `RestoreJournalEntity` (`phase = ROOM_COMMITTED`) inside one SQLite `withTransaction`. If Room fails, DataStore and bound widget IDs remain untouched.
+    4. **Phase 2 (DataStore commit & read-back verification):** Applies restored preferences to DataStore and reads them back to verify equivalence. If DataStore commit or verification fails, runs `executeCoordinatedRollback(...)`.
+    5. **Phase 3 (Finalize):** Clears `restore_journal` and verifies it is removed. If clearing fails, runs `executeCoordinatedRollback(...)`.
+    6. **Phase 4 (Widget host cleanup):** Returns `previousWidgetIdsToRelease` **only** when Phases 1–3 all succeed and verify; `MainActivity` invokes `widgetHostBridge.deleteAppWidgetId()` strictly on `BackupRestoreResult.Success`.
+  - **Coordinated Rollback Ordering & Journal Preservation (`executeCoordinatedRollback`):**
+    1. Attempts DataStore rollback first and verifies read-back equivalence, explicitly tracking success or failure without swallowing errors.
+    2. Attempts Room rollback via `RoomWorkspaceRepository.rollbackRestoreToSnapshot(snapshot, clearJournal = dataStoreRestored)`:
+       - When DataStore succeeded and verified, Room restores the exact workspace, verifies in-transaction row equivalence, and clears `restore_journal` inside the same SQLite transaction.
+       - When DataStore rollback failed, Room still restores the previous workspace (minimizing divergence) while passing `clearJournal = false` so **`restore_journal` is guaranteed preserved intact**.
+       - If Room rollback fails, SQLite rolls back the transaction, leaving `restore_journal` intact.
+    3. Reports `VerifiedComplete` **only** when both DataStore and Room succeeded, passed post-commit verification, and `restore_journal` is confirmed cleared. Otherwise returns an explicit incomplete failure (`DATASTORE_ROLLBACK_FAILED`, `ROOM_ROLLBACK_FAILED`, `BOTH_STORES_ROLLBACK_FAILED`, or `VERIFICATION_FAILED`) with sanitized stage + exception class diagnostics (zero sensitive user data) and `restore_journal` preserved for idempotent retry.
+  - **Strict Journal Validation & Non-Destructive Legacy Support (`parseAndValidateJournal`):**
+    - Validates singleton ID, phase (`ROOM_COMMITTED`), widget ID CSV tokens, `journalSchemaVersion`, required workspace/page/item/folder/widget fields, ID uniqueness, widget rebind consistency, required preference fields, and `activeHomePageId` consistency.
+    - Legacy v1.5.1 journals lacking `journalSchemaVersion` are adapted non-destructively in memory without modifying the stored database row; any unknown/future `journalSchemaVersion` or phase returns `UNSUPPORTED_JOURNAL_VERSION`.
+    - **Corrupted, incomplete, or unsupported journals are NEVER automatically deleted or overwritten.** They are preserved in `restore_journal` for diagnostics or future recovery.
+  - **Startup Recovery Gate (`StartupRecoveryState` & `StartupRecoveryOverlay`):**
+    - `LauncherViewModel` starts in `StartupRecoveryState.Checking` (serialized via `recoveryMutex`) and transitions `startupRecoveryCompleted = true` / `StartupRecoveryState.Ready` **only** when `recoverInterruptedRestoreIfNeeded()` returns `NoPendingRecovery` or `RolledBackInterruptedRestore`.
+    - While in `Checking` or `Failed`, `LauncherViewModel` blocks initial default seeding, legacy DataStore migration, icon-pack fallback writes, backup restores, settings resets, and all workspace/preference mutations so asynchronous startup tasks cannot race with or overwrite an unrecovered state.
+    - On `RecoveryFailed` (or an incomplete live rollback leaving `recoveryPending = true`), `LauncherRoot` renders a blocking localized `StartupRecoveryOverlay` (English + Persian RTL) explaining that recovery is required and that the journal was preserved, with a safe single-flight **Retry Recovery** button.
+  - **Residual Limitations (Honesty):**
+    - Because Room and DataStore cannot commit atomically together, an OS kill or disk I/O failure between stores requires startup rollback recovery on the next launch.
+    - If a `restore_journal` row is corrupted on disk or written by a newer unsupported version, automatic retry cannot repair it; the launcher stays safely blocked and preserves the journal rather than silently wiping user recovery data.
 - **Safe Application Semantics:**
   - Uninstalled apps referenced in Home pages, folders, Dock, or Hidden lists are skipped cleanly (non-fatal warnings reported in `BackupRestoreResult`).
   - Missing icon pack package falls back automatically to System Default (`null`).
@@ -125,8 +142,8 @@ Dot Launcher 1.5.1 extends the v1.2.0 unidirectional MVVM architecture with five
 
 ## 8. Physical-Device Verification Checklist (Deferred Until Release Testing)
 
-1. Install signed Release APK (`com.dotlauncher.app`, `1.5.1`) on Android 12–15 device and set as default Home app.
-2. Verify upgrade from v1.2.0 and v1.5.0 preserves Home pages/pins, folders, widgets, Dock, Hidden apps, theme/accent/Dynamic Color, and grid settings via explicit Room migrations (`MIGRATION_1_2` and `MIGRATION_2_3`).
+1. Install signed Release APK (`com.dotlauncher.app`, `1.5.2`) on Android 12–15 device and set as default Home app.
+2. Verify upgrade from v1.2.0, v1.5.0, and v1.5.1 preserves Home pages/pins, folders, widgets, Dock, Hidden apps, theme/accent/Dynamic Color, and grid settings via explicit Room migrations (`MIGRATION_1_2` and `MIGRATION_2_3`).
 3. Create/rename/reorder/delete pages, drag/group apps into folders, attempt deleting a folder on a nearly full page (31 standalone + 1 folder of 2 apps) to verify the inline error banner keeps the folder intact with zero app loss, and verify Dock stays global across pages.
 4. Add resizable and configurable App Widgets (e.g., Calendar, Clock, Weather); cancel bind/configure dialogs to confirm zero leaked widget IDs; resize and remove widgets; background/resume launcher to confirm clean `startListening()`/`stopListening()`.
 5. Install a Nova/ADW-compatible icon pack, apply it, verify immediate icon refresh across Home/Folders/Dock/Drawer, uninstall the pack, and verify automatic fallback to system icons.

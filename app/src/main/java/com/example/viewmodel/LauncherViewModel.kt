@@ -9,8 +9,13 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.AndroidAppRepository
 import com.example.data.AppRepository
 import com.example.data.LauncherPreferencesRepository
+import com.example.data.PreferencesBackupStore
+import com.example.data.backup.BackupErrorType
 import com.example.data.backup.BackupRestoreResult
 import com.example.data.backup.LauncherBackupManager
+import com.example.data.backup.RecoveryFailureReason
+import com.example.data.backup.RestoreRecoveryResult
+import com.example.data.backup.StartupRecoveryState
 import com.example.data.iconpack.IconPackInfo
 import com.example.data.workspace.RoomWorkspaceRepository
 import com.example.data.workspace.WorkspaceDatabase
@@ -37,6 +42,7 @@ import com.example.widgets.PendingWidgetBindRequest
 import com.example.widgets.WidgetHostBridge
 import com.example.widgets.WidgetProviderOption
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -45,6 +51,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -58,7 +66,9 @@ class LauncherViewModel(
     private val notificationDotStore: NotificationDotStore = NotificationDotStore.shared,
     private val notificationAccessChecker: () -> Boolean = { false },
     private val timeProvider: () -> Date = { Date() },
-    private val packageRefreshDebounceMs: Long = DEFAULT_PACKAGE_REFRESH_DEBOUNCE_MS
+    private val packageRefreshDebounceMs: Long = DEFAULT_PACKAGE_REFRESH_DEBOUNCE_MS,
+    private val preferencesBackupStore: PreferencesBackupStore = preferencesRepository,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -106,6 +116,13 @@ class LauncherViewModel(
     private val _showIconPackDialog = MutableStateFlow(false)
     val showIconPackDialog: StateFlow<Boolean> = _showIconPackDialog.asStateFlow()
 
+    private val _startupRecoveryState = MutableStateFlow<StartupRecoveryState>(
+        if (workspaceRepository == null) StartupRecoveryState.Ready else StartupRecoveryState.Checking
+    )
+    val startupRecoveryState: StateFlow<StartupRecoveryState> = _startupRecoveryState.asStateFlow()
+
+    private val recoveryMutex = Mutex()
+    private val startupInitMutex = Mutex()
     private var unregisterPackageCallback: (() -> Unit)? = null
     private var loadAppsJob: Job? = null
     private var packageRefreshDebounceJob: Job? = null
@@ -115,24 +132,96 @@ class LauncherViewModel(
     @Volatile
     private var startupRecoveryCompleted: Boolean = workspaceRepository == null
 
+    val isStartupRecoveryCompleted: Boolean
+        get() = startupRecoveryCompleted && _startupRecoveryState.value is StartupRecoveryState.Ready
+
     init {
         refreshNotificationAccessStatus()
-        runStartupRestoreRecovery()
+        runStartupRestoreRecovery(isRetry = false)
         observePreferences()
         observeWorkspace()
         refreshInstalledApps(showLoadingIfEmpty = true)
     }
 
-    private fun runStartupRestoreRecovery() {
+    /**
+     * Safe, single-flight retry for failed startup backup recovery.
+     * Preserves any existing restore journal if recovery still cannot complete.
+     */
+    fun retryStartupRecovery() {
+        if (workspaceRepository == null) return
+        val current = _startupRecoveryState.value
+        if (current !is StartupRecoveryState.Failed || current.isRetrying) return
+        runStartupRestoreRecovery(isRetry = true)
+    }
+
+    private fun runStartupRestoreRecovery(isRetry: Boolean) {
         val repo = workspaceRepository ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            LauncherBackupManager.recoverInterruptedRestoreIfNeeded(
-                workspaceRepository = repo,
-                preferencesRepository = preferencesRepository
-            )
-            startupRecoveryCompleted = true
-            maybeMigrateLegacyWorkspace()
+        viewModelScope.launch(ioDispatcher) {
+            var transitionedToReady = false
+            recoveryMutex.withLock {
+                if (isStartupRecoveryCompleted) return@withLock
+
+                if (isRetry) {
+                    val current = _startupRecoveryState.value
+                    if (current is StartupRecoveryState.Failed) {
+                        _startupRecoveryState.value = current.copy(isRetrying = true)
+                    }
+                } else {
+                    _startupRecoveryState.value = StartupRecoveryState.Checking
+                }
+
+                val recoveryResult = try {
+                    LauncherBackupManager.recoverInterruptedRestoreIfNeeded(
+                        workspaceRepository = repo,
+                        preferencesRepository = preferencesBackupStore
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    RestoreRecoveryResult.RecoveryFailed(
+                        detail = "Startup recovery error: ${t::class.java.simpleName}",
+                        reason = RecoveryFailureReason.UNEXPECTED_ERROR,
+                        journalPreserved = true
+                    )
+                }
+
+                when (recoveryResult) {
+                    RestoreRecoveryResult.NoPendingRecovery,
+                    RestoreRecoveryResult.RolledBackInterruptedRestore -> {
+                        startupRecoveryCompleted = true
+                        _startupRecoveryState.value = StartupRecoveryState.Ready
+                        transitionedToReady = true
+                    }
+
+                    is RestoreRecoveryResult.RecoveryFailed -> {
+                        startupRecoveryCompleted = false
+                        _startupRecoveryState.value = StartupRecoveryState.Failed(
+                            reason = recoveryResult.reason,
+                            isRetrying = false
+                        )
+                    }
+                }
+            }
+
+            if (transitionedToReady) {
+                onStartupRecoveryReady()
+            }
         }
+    }
+
+    private suspend fun onStartupRecoveryReady() {
+        val currentPrefs = try {
+            preferencesBackupStore.readCurrentPreferences()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            _uiState.value.preferences
+        }
+        _uiState.update { state ->
+            if (state.preferences == currentPrefs) state else state.copy(preferences = currentPrefs)
+        }
+        syncIconPackAndNotifications(currentPrefs)
+        runStartupInitializationIfReady()
     }
 
     private fun observePreferences() {
@@ -142,22 +231,26 @@ class LauncherViewModel(
                     if (state.preferences == prefs) state else state.copy(preferences = prefs)
                 }
 
-                // Sync active icon pack safely (fallback cleanly if pack was uninstalled)
-                val requestedPack = prefs.selectedIconPackPackage
-                if (requestedPack != null && !appRepository.isIconPackInstalled(requestedPack)) {
-                    appRepository.setSelectedIconPack(null)
-                    preferencesRepository.setSelectedIconPack(null)
-                } else {
-                    appRepository.setSelectedIconPack(requestedPack)
-                }
+                // Never mutate DataStore or Room (icon pack fallback, seeding, migration)
+                // until startup restore recovery reaches a verified Ready state.
+                if (!isStartupRecoveryCompleted) return@collect
 
-                // Sync optional notification dots preference only when Notification Access is granted
-                syncNotificationDotStoreState(prefs.notificationDotsEnabled)
-
-                maybeSeedInitialDefaults()
-                maybeMigrateLegacyWorkspace()
+                syncIconPackAndNotifications(prefs)
+                runStartupInitializationIfReady()
             }
         }
+    }
+
+    private suspend fun syncIconPackAndNotifications(prefs: com.example.model.LauncherPreferences) {
+        if (!isStartupRecoveryCompleted) return
+        val requestedPack = prefs.selectedIconPackPackage
+        if (requestedPack != null && !appRepository.isIconPackInstalled(requestedPack)) {
+            appRepository.setSelectedIconPack(null)
+            preferencesRepository.setSelectedIconPack(null)
+        } else {
+            appRepository.setSelectedIconPack(requestedPack)
+        }
+        syncNotificationDotStoreState(prefs.notificationDotsEnabled)
     }
 
     private fun observeWorkspace() {
@@ -174,19 +267,47 @@ class LauncherViewModel(
         }
     }
 
-    private fun maybeMigrateLegacyWorkspace() {
-        val repo = workspaceRepository ?: return
-        val prefs = _uiState.value.preferences
-        if (!startupRecoveryCompleted || hasAttemptedLegacyMigration || !prefs.hasInitializedDefaults) return
-        hasAttemptedLegacyMigration = true
-        viewModelScope.launch(Dispatchers.IO) {
-            val firstPageId = repo.migrateLegacyHomeIfNeeded(
-                legacyHomeComponents = prefs.homePinnedComponents,
-                dockComponents = prefs.dockComponents,
-                defaultPageTitle = "Home"
-            )
-            if (prefs.activeHomePageId <= 0L && firstPageId > 0L) {
-                preferencesRepository.setActiveHomePageId(firstPageId)
+    private fun runStartupInitializationIfReady() {
+        if (!isStartupRecoveryCompleted) return
+        viewModelScope.launch {
+            startupInitMutex.withLock {
+                if (!isStartupRecoveryCompleted) return@withLock
+
+                val currentPrefs = if (workspaceRepository != null) {
+                    try {
+                        withContext(ioDispatcher) {
+                            preferencesBackupStore.readCurrentPreferences()
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        _uiState.value.preferences
+                    }
+                } else {
+                    _uiState.value.preferences
+                }
+
+                val state = _uiState.value
+                if (!currentPrefs.hasInitializedDefaults) {
+                    if (state.isLoadingApps || state.allApps.isEmpty()) return@withLock
+                    seedInitialDefaultsLocked(state.allApps)
+                    return@withLock
+                }
+
+                val repo = workspaceRepository ?: return@withLock
+                if (!hasAttemptedLegacyMigration) {
+                    hasAttemptedLegacyMigration = true
+                    val firstPageId = withContext(ioDispatcher) {
+                        repo.migrateLegacyHomeIfNeeded(
+                            legacyHomeComponents = currentPrefs.homePinnedComponents,
+                            dockComponents = currentPrefs.dockComponents,
+                            defaultPageTitle = "Home"
+                        )
+                    }
+                    if (currentPrefs.activeHomePageId <= 0L && firstPageId > 0L) {
+                        preferencesRepository.setActiveHomePageId(firstPageId)
+                    }
+                }
             }
         }
     }
@@ -226,7 +347,9 @@ class LauncherViewModel(
     }
 
     private fun handlePackageUninstalled(packageName: String) {
-        viewModelScope.launch(Dispatchers.IO) {
+        if (!isStartupRecoveryCompleted) return
+        viewModelScope.launch(ioDispatcher) {
+            if (!isStartupRecoveryCompleted) return@launch
             val orphanedWidgetIds = workspaceRepository?.handlePackageRemoved(packageName).orEmpty()
             orphanedWidgetIds.forEach { widgetId ->
                 widgetHostBridge?.deleteAppWidgetId(widgetId)
@@ -282,8 +405,7 @@ class LauncherViewModel(
                         )
                     }
                 }
-                maybeSeedInitialDefaults()
-                maybeMigrateLegacyWorkspace()
+                runStartupInitializationIfReady()
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
@@ -326,13 +448,8 @@ class LauncherViewModel(
         notificationDotStore.setEnabled(shouldTrack)
     }
 
-    private fun maybeSeedInitialDefaults() {
-        val state = _uiState.value
-        if (state.isLoadingApps || state.allApps.isEmpty() || state.preferences.hasInitializedDefaults) {
-            return
-        }
-
-        val apps = state.allApps
+    private suspend fun seedInitialDefaultsLocked(apps: List<AppInfo>) {
+        if (!isStartupRecoveryCompleted) return
         val dockSeed = pickPreferredApps(
             apps = apps,
             keywords = listOf("dialer", "phone", "messaging", "messages", "sms", "browser", "chrome", "camera"),
@@ -346,25 +463,23 @@ class LauncherViewModel(
             limit = 4
         )
 
-        viewModelScope.launch {
-            val homeKeys = homeSeed.map { it.componentKey }
-            val dockList = dockSeed.map { it.componentKey }
-            preferencesRepository.saveInitialDefaults(
-                homeComponents = homeKeys,
-                dockComponents = dockList
-            )
-            workspaceRepository?.let { repo ->
-                hasAttemptedLegacyMigration = true
-                val firstPageId = withContext(Dispatchers.IO) {
-                    repo.migrateLegacyHomeIfNeeded(
-                        legacyHomeComponents = homeKeys,
-                        dockComponents = dockList,
-                        defaultPageTitle = "Home"
-                    )
-                }
-                if (firstPageId > 0L) {
-                    preferencesRepository.setActiveHomePageId(firstPageId)
-                }
+        val homeKeys = homeSeed.map { it.componentKey }
+        val dockList = dockSeed.map { it.componentKey }
+        preferencesRepository.saveInitialDefaults(
+            homeComponents = homeKeys,
+            dockComponents = dockList
+        )
+        workspaceRepository?.let { repo ->
+            hasAttemptedLegacyMigration = true
+            val firstPageId = withContext(ioDispatcher) {
+                repo.migrateLegacyHomeIfNeeded(
+                    legacyHomeComponents = homeKeys,
+                    dockComponents = dockList,
+                    defaultPageTitle = "Home"
+                )
+            }
+            if (firstPageId > 0L) {
+                preferencesRepository.setActiveHomePageId(firstPageId)
             }
         }
     }
@@ -706,15 +821,19 @@ class LauncherViewModel(
     }
 
     fun selectActiveHomePage(pageId: Long) {
+        if (!isStartupRecoveryCompleted) return
         if (_uiState.value.preferences.activeHomePageId == pageId) return
         viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
             preferencesRepository.setActiveHomePageId(pageId)
         }
     }
 
     fun createHomePage(title: String, limitReachedMsg: String) {
+        if (!isStartupRecoveryCompleted) return
         val repo = workspaceRepository ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
+            if (!isStartupRecoveryCompleted) return@launch
             val createdId = repo.createPage(title)
             if (createdId == null) {
                 showMessage(limitReachedMsg)
@@ -725,15 +844,19 @@ class LauncherViewModel(
     }
 
     fun renameHomePage(pageId: Long, newTitle: String) {
+        if (!isStartupRecoveryCompleted) return
         val repo = workspaceRepository ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
+            if (!isStartupRecoveryCompleted) return@launch
             repo.renamePage(pageId, newTitle)
         }
     }
 
     fun deleteHomePage(pageId: Long, cannotDeleteLastMsg: String) {
+        if (!isStartupRecoveryCompleted) return
         val repo = workspaceRepository ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
+            if (!isStartupRecoveryCompleted) return@launch
             when (val res = repo.deletePage(pageId)) {
                 WorkspaceResult.CannotDeleteLastPage -> showMessage(cannotDeleteLastMsg)
                 is WorkspaceResult.WidgetRemoved -> {
@@ -754,6 +877,7 @@ class LauncherViewModel(
     }
 
     fun moveHomePageByDelta(pageId: Long, delta: Int) {
+        if (!isStartupRecoveryCompleted) return
         val repo = workspaceRepository ?: return
         val pages = _workspace.value.pages.map { it.id }
         val idx = pages.indexOf(pageId)
@@ -763,19 +887,23 @@ class LauncherViewModel(
         val mutable = pages.toMutableList()
         val moved = mutable.removeAt(idx)
         mutable.add(target, moved)
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
+            if (!isStartupRecoveryCompleted) return@launch
             repo.reorderPages(mutable)
         }
     }
 
     fun reorderWorkspacePageItems(pageId: Long, fromIndex: Int, toIndex: Int) {
+        if (!isStartupRecoveryCompleted) return
         val repo = workspaceRepository ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
+            if (!isStartupRecoveryCompleted) return@launch
             repo.reorderPageItems(pageId, fromIndex, toIndex)
         }
     }
 
     fun moveWorkspaceItemByDelta(pageId: Long, itemId: Long, delta: Int) {
+        if (!isStartupRecoveryCompleted) return
         val page = _workspace.value.pages.firstOrNull { it.id == pageId } ?: return
         val index = page.items.indexOfFirst { it.id == itemId }
         if (index == -1) return
@@ -786,8 +914,10 @@ class LauncherViewModel(
     }
 
     fun moveWorkspaceItemToPage(itemId: Long, targetPageId: Long, fullMessage: String) {
+        if (!isStartupRecoveryCompleted) return
         val repo = workspaceRepository ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
+            if (!isStartupRecoveryCompleted) return@launch
             if (repo.moveItemToPage(itemId, targetPageId) == WorkspaceResult.LimitReached) {
                 showMessage(fullMessage)
             }
@@ -795,8 +925,10 @@ class LauncherViewModel(
     }
 
     fun removeWorkspaceItem(itemId: Long) {
+        if (!isStartupRecoveryCompleted) return
         val repo = workspaceRepository ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
+            if (!isStartupRecoveryCompleted) return@launch
             when (val res = repo.removeItem(itemId)) {
                 is WorkspaceResult.WidgetRemoved -> {
                     res.removedWidgetIds.forEach { widgetHostBridge?.deleteAppWidgetId(it) }
@@ -812,9 +944,11 @@ class LauncherViewModel(
         componentKeys: List<String>,
         fullMessage: String
     ) {
+        if (!isStartupRecoveryCompleted) return
         val repo = workspaceRepository ?: return
         val dockSet = _uiState.value.preferences.dockComponents.toSet()
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
+            if (!isStartupRecoveryCompleted) return@launch
             val id = repo.createFolder(pageId, name, componentKeys, dockSet)
             if (id == null) {
                 showMessage(fullMessage)
@@ -828,15 +962,19 @@ class LauncherViewModel(
         targetItemId: Long,
         defaultFolderName: String
     ) {
+        if (!isStartupRecoveryCompleted) return
         val repo = workspaceRepository ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
+            if (!isStartupRecoveryCompleted) return@launch
             repo.mergeAppsIntoFolder(pageId, draggedItemId, targetItemId, defaultFolderName)
         }
     }
 
     fun renameFolder(folderId: Long, newName: String) {
+        if (!isStartupRecoveryCompleted) return
         val repo = workspaceRepository ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
+            if (!isStartupRecoveryCompleted) return@launch
             repo.renameFolder(folderId, newName)
         }
     }
@@ -847,10 +985,12 @@ class LauncherViewModel(
         alreadyPlacedMessage: String,
         fullMessage: String
     ) {
+        if (!isStartupRecoveryCompleted) return
         val repo = workspaceRepository ?: return
         val dockSet = _uiState.value.preferences.dockComponents.toSet()
         _folderActionError.value = null
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
+            if (!isStartupRecoveryCompleted) return@launch
             when (repo.addAppToFolder(folderId, app.componentKey, dockSet)) {
                 WorkspaceResult.AlreadyPlaced -> showMessage(alreadyPlacedMessage)
                 WorkspaceResult.LimitReached -> showMessage(fullMessage)
@@ -860,9 +1000,11 @@ class LauncherViewModel(
     }
 
     fun removeAppFromFolder(folderId: Long, componentKey: String) {
+        if (!isStartupRecoveryCompleted) return
         val repo = workspaceRepository ?: return
         _folderActionError.value = null
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
+            if (!isStartupRecoveryCompleted) return@launch
             repo.removeAppFromFolder(folderId, componentKey)
         }
     }
@@ -873,9 +1015,11 @@ class LauncherViewModel(
         targetPageId: Long,
         fullMessage: String
     ) {
+        if (!isStartupRecoveryCompleted) return
         val repo = workspaceRepository ?: return
         _folderActionError.value = null
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
+            if (!isStartupRecoveryCompleted) return@launch
             if (repo.moveAppFromFolderToPage(folderId, componentKey, targetPageId) ==
                 WorkspaceResult.LimitReached
             ) {
@@ -886,8 +1030,10 @@ class LauncherViewModel(
     }
 
     fun reorderFolderApps(folderId: Long, fromIndex: Int, toIndex: Int) {
+        if (!isStartupRecoveryCompleted) return
         val repo = workspaceRepository ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
+            if (!isStartupRecoveryCompleted) return@launch
             repo.reorderFolderApps(folderId, fromIndex, toIndex)
         }
     }
@@ -897,9 +1043,11 @@ class LauncherViewModel(
         releaseAppsToPage: Boolean,
         insufficientSpaceMessage: String = ""
     ) {
+        if (!isStartupRecoveryCompleted) return
         val repo = workspaceRepository ?: return
         val dockSet = _uiState.value.preferences.dockComponents.toSet()
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
+            if (!isStartupRecoveryCompleted) return@launch
             when (repo.deleteFolder(folderId, releaseAppsToPage, dockSet)) {
                 WorkspaceResult.Success -> {
                     _folderActionError.value = null
@@ -931,7 +1079,7 @@ class LauncherViewModel(
     // Native App Widgets
     fun refreshWidgetProviders() {
         val bridge = widgetHostBridge ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
             _installedWidgetProviders.value = bridge.discoverProviders()
         }
     }
@@ -941,8 +1089,18 @@ class LauncherViewModel(
         successMessage: String,
         errorMessage: String
     ) {
+        if (!isStartupRecoveryCompleted) {
+            widgetHostBridge?.deleteAppWidgetId(request.appWidgetId)
+            showMessage(errorMessage)
+            return
+        }
         val repo = workspaceRepository ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
+            if (!isStartupRecoveryCompleted) {
+                widgetHostBridge?.deleteAppWidgetId(request.appWidgetId)
+                showMessage(errorMessage)
+                return@launch
+            }
             val providerStr = request.provider.flattenToString()
             val ok = if (request.rebindExistingItemId != null) {
                 repo.rebindWidget(
@@ -978,15 +1136,17 @@ class LauncherViewModel(
     }
 
     fun updateWidgetSpan(itemId: Long, colSpan: Int, rowSpan: Int) {
+        if (!isStartupRecoveryCompleted) return
         val repo = workspaceRepository ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
+            if (!isStartupRecoveryCompleted) return@launch
             repo.updateWidgetSpan(itemId, colSpan, rowSpan)
         }
     }
 
     // Icon Packs
     fun refreshIconPacks() {
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
             _installedIconPacks.value = appRepository.discoverIconPacks()
         }
     }
@@ -1001,8 +1161,10 @@ class LauncherViewModel(
     }
 
     fun selectIconPack(packageName: String?, appliedMessage: String) {
+        if (!isStartupRecoveryCompleted) return
         _showIconPackDialog.value = false
         viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
             appRepository.setSelectedIconPack(packageName)
             preferencesRepository.setSelectedIconPack(packageName)
             refreshTelemetry()
@@ -1012,7 +1174,9 @@ class LauncherViewModel(
 
     // Notification Dots
     fun setNotificationDotsEnabled(enabled: Boolean) {
+        if (!isStartupRecoveryCompleted) return
         viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
             if (enabled) {
                 val granted = runCatching { notificationAccessChecker() }.getOrDefault(false)
                 _notificationAccessGranted.value = granted
@@ -1025,7 +1189,7 @@ class LauncherViewModel(
     }
 
     // Backup & Restore (SAF)
-    suspend fun buildBackupJson(appVersion: String = "1.5.1"): String {
+    suspend fun buildBackupJson(appVersion: String = "1.5.2"): String {
         val snapshot = workspaceRepository?.getSnapshot() ?: _workspace.value
         return LauncherBackupManager.exportToJson(
             preferences = _uiState.value.preferences,
@@ -1035,37 +1199,62 @@ class LauncherViewModel(
     }
 
     suspend fun restoreFromBackupJson(rawJson: String): BackupRestoreResult {
+        if (!isStartupRecoveryCompleted) {
+            val reason = (_startupRecoveryState.value as? StartupRecoveryState.Failed)?.reason
+                ?: RecoveryFailureReason.UNEXPECTED_ERROR
+            return BackupRestoreResult.Failure(
+                errorType = BackupErrorType.PERSISTENCE_ERROR,
+                detail = "Startup recovery must complete before restoring a backup.",
+                rollbackSucceeded = false,
+                recoveryPending = true,
+                failureReason = reason
+            )
+        }
         val repo = workspaceRepository
             ?: return BackupRestoreResult.Failure(
-                com.example.data.backup.BackupErrorType.IO_ERROR,
+                BackupErrorType.IO_ERROR,
                 "Workspace storage is unavailable."
             )
         val installedKeys = _uiState.value.allApps.map { it.componentKey }.toSet()
-        return withContext(Dispatchers.IO) {
+        return withContext(ioDispatcher) {
             val result = LauncherBackupManager.restoreFromJson(
                 rawJson = rawJson,
                 installedComponentKeys = installedKeys,
                 isIconPackInstalled = { pkg -> appRepository.isIconPackInstalled(pkg) },
                 workspaceRepository = repo,
-                preferencesRepository = preferencesRepository
+                preferencesRepository = preferencesBackupStore
             )
-            if (result is BackupRestoreResult.Success) {
-                result.previousWidgetIdsToRelease.forEach { oldId ->
-                    widgetHostBridge?.deleteAppWidgetId(oldId)
+            when (result) {
+                is BackupRestoreResult.Success -> {
+                    result.previousWidgetIdsToRelease.forEach { oldId ->
+                        widgetHostBridge?.deleteAppWidgetId(oldId)
+                    }
+                    refreshTelemetry()
                 }
-                refreshTelemetry()
+
+                is BackupRestoreResult.Failure -> {
+                    if (result.recoveryPending) {
+                        startupRecoveryCompleted = false
+                        _startupRecoveryState.value = StartupRecoveryState.Failed(
+                            reason = result.failureReason ?: RecoveryFailureReason.UNEXPECTED_ERROR,
+                            isRetrying = false
+                        )
+                    }
+                }
             }
             result
         }
     }
 
     fun togglePinToHome(app: AppInfo, fullMessage: String) {
+        if (!isStartupRecoveryCompleted) return
         val repo = workspaceRepository
         if (repo != null) {
             val key = app.componentKey
             val placed = _workspace.value.allPlacedComponentKeys()
             val dockSet = _uiState.value.preferences.dockComponents.toSet()
-            viewModelScope.launch(Dispatchers.IO) {
+            viewModelScope.launch(ioDispatcher) {
+                if (!isStartupRecoveryCompleted) return@launch
                 if (key in placed) {
                     repo.removeAppByComponent(key)
                 } else {
@@ -1084,6 +1273,7 @@ class LauncherViewModel(
         val current = _uiState.value.preferences.homePinnedComponents
         val key = app.componentKey
         viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
             if (key in current) {
                 preferencesRepository.saveHomePinnedComponents(current - key)
             } else if (current.size >= LauncherUiState.MAX_HOME_PINNED_APPS) {
@@ -1095,9 +1285,11 @@ class LauncherViewModel(
     }
 
     fun togglePinToDock(app: AppInfo, fullMessage: String) {
+        if (!isStartupRecoveryCompleted) return
         val current = _uiState.value.preferences.dockComponents
         val key = app.componentKey
         viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
             if (key in current) {
                 preferencesRepository.saveDockComponents(current - key)
             } else if (current.size >= LauncherUiState.MAX_DOCK_APPS) {
@@ -1105,7 +1297,7 @@ class LauncherViewModel(
             } else {
                 // Prevent duplicates between Home/Folders and global Dock
                 workspaceRepository?.let { repo ->
-                    withContext(Dispatchers.IO) {
+                    withContext(ioDispatcher) {
                         repo.removeAppByComponent(key)
                     }
                 }
@@ -1115,6 +1307,7 @@ class LauncherViewModel(
     }
 
     fun reorderHomePinned(fromIndex: Int, toIndex: Int) {
+        if (!isStartupRecoveryCompleted) return
         val repo = workspaceRepository
         if (repo != null) {
             val pageId = activePageId()
@@ -1134,11 +1327,13 @@ class LauncherViewModel(
         val moved = mutable.removeAt(fromIndex)
         mutable.add(toIndex, moved)
         viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
             preferencesRepository.saveHomePinnedComponents(mutable)
         }
     }
 
     fun moveHomePinnedByDelta(componentKey: String, delta: Int) {
+        if (!isStartupRecoveryCompleted) return
         val validKeys = resolveOrderedApps(
             _uiState.value.allApps,
             _uiState.value.preferences.homePinnedComponents
@@ -1150,6 +1345,7 @@ class LauncherViewModel(
     }
 
     fun moveDockByDelta(componentKey: String, delta: Int) {
+        if (!isStartupRecoveryCompleted) return
         val validKeys = resolveOrderedApps(
             _uiState.value.allApps,
             _uiState.value.preferences.dockComponents
@@ -1162,95 +1358,166 @@ class LauncherViewModel(
         val moved = mutable.removeAt(index)
         mutable.add(target, moved)
         viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
             preferencesRepository.saveDockComponents(mutable)
         }
     }
 
     // Hidden Apps Management
     fun hideApp(app: AppInfo, message: String) {
+        if (!isStartupRecoveryCompleted) return
         dismissAppContextMenu()
         val updatedHidden = _uiState.value.preferences.hiddenPackages + app.packageName
         viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
             preferencesRepository.saveHiddenPackages(updatedHidden)
         }
         showMessage(message)
     }
 
     fun unhideApp(app: AppInfo, message: String) {
+        if (!isStartupRecoveryCompleted) return
         val updatedHidden = _uiState.value.preferences.hiddenPackages - app.packageName
         viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
             preferencesRepository.saveHiddenPackages(updatedHidden)
         }
         showMessage(message)
     }
 
     // Settings Mutations
-    fun setThemeMode(mode: ThemeMode) = viewModelScope.launch {
-        preferencesRepository.setThemeMode(mode)
+    fun setThemeMode(mode: ThemeMode) {
+        if (!isStartupRecoveryCompleted) return
+        viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
+            preferencesRepository.setThemeMode(mode)
+        }
     }
 
-    fun setAccentPalette(palette: AccentPalette) = viewModelScope.launch {
-        preferencesRepository.setAccentPalette(palette)
+    fun setAccentPalette(palette: AccentPalette) {
+        if (!isStartupRecoveryCompleted) return
+        viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
+            preferencesRepository.setAccentPalette(palette)
+        }
     }
 
-    fun setUseDynamicColor(enabled: Boolean) = viewModelScope.launch {
-        preferencesRepository.setUseDynamicColor(enabled)
+    fun setUseDynamicColor(enabled: Boolean) {
+        if (!isStartupRecoveryCompleted) return
+        viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
+            preferencesRepository.setUseDynamicColor(enabled)
+        }
     }
 
-    fun setHomeColumns(columns: Int) = viewModelScope.launch {
-        preferencesRepository.setHomeColumns(columns)
+    fun setHomeColumns(columns: Int) {
+        if (!isStartupRecoveryCompleted) return
+        viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
+            preferencesRepository.setHomeColumns(columns)
+        }
     }
 
-    fun setDrawerColumns(columns: Int) = viewModelScope.launch {
-        preferencesRepository.setDrawerColumns(columns)
+    fun setDrawerColumns(columns: Int) {
+        if (!isStartupRecoveryCompleted) return
+        viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
+            preferencesRepository.setDrawerColumns(columns)
+        }
     }
 
-    fun setDrawerLayout(layout: DrawerLayoutMode) = viewModelScope.launch {
-        preferencesRepository.setDrawerLayout(layout)
+    fun setDrawerLayout(layout: DrawerLayoutMode) {
+        if (!isStartupRecoveryCompleted) return
+        viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
+            preferencesRepository.setDrawerLayout(layout)
+        }
     }
 
-    fun setIconSize(size: IconSizeOption) = viewModelScope.launch {
-        preferencesRepository.setIconSize(size)
+    fun setIconSize(size: IconSizeOption) {
+        if (!isStartupRecoveryCompleted) return
+        viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
+            preferencesRepository.setIconSize(size)
+        }
     }
 
-    fun setShowIconLabels(show: Boolean) = viewModelScope.launch {
-        preferencesRepository.setShowIconLabels(show)
+    fun setShowIconLabels(show: Boolean) {
+        if (!isStartupRecoveryCompleted) return
+        viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
+            preferencesRepository.setShowIconLabels(show)
+        }
     }
 
-    fun setShowClock(show: Boolean) = viewModelScope.launch {
-        preferencesRepository.setShowClock(show)
+    fun setShowClock(show: Boolean) {
+        if (!isStartupRecoveryCompleted) return
+        viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
+            preferencesRepository.setShowClock(show)
+        }
     }
 
-    fun setShowDate(show: Boolean) = viewModelScope.launch {
-        preferencesRepository.setShowDate(show)
+    fun setShowDate(show: Boolean) {
+        if (!isStartupRecoveryCompleted) return
+        viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
+            preferencesRepository.setShowDate(show)
+        }
     }
 
-    fun setUse24HourClock(enabled: Boolean) = viewModelScope.launch {
-        preferencesRepository.setUse24HourClock(enabled)
+    fun setUse24HourClock(enabled: Boolean) {
+        if (!isStartupRecoveryCompleted) return
+        viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
+            preferencesRepository.setUse24HourClock(enabled)
+        }
     }
 
-    fun setShowSystemWallpaper(enabled: Boolean) = viewModelScope.launch {
-        preferencesRepository.setShowSystemWallpaper(enabled)
+    fun setShowSystemWallpaper(enabled: Boolean) {
+        if (!isStartupRecoveryCompleted) return
+        viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
+            preferencesRepository.setShowSystemWallpaper(enabled)
+        }
     }
 
-    fun setMonochromeIcons(enabled: Boolean) = viewModelScope.launch {
-        preferencesRepository.setMonochromeIcons(enabled)
+    fun setMonochromeIcons(enabled: Boolean) {
+        if (!isStartupRecoveryCompleted) return
+        viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
+            preferencesRepository.setMonochromeIcons(enabled)
+        }
     }
 
-    fun setAnimationLevel(level: AnimationLevel) = viewModelScope.launch {
-        preferencesRepository.setAnimationLevel(level)
+    fun setAnimationLevel(level: AnimationLevel) {
+        if (!isStartupRecoveryCompleted) return
+        viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
+            preferencesRepository.setAnimationLevel(level)
+        }
     }
 
-    fun setAutoFocusSearch(enabled: Boolean) = viewModelScope.launch {
-        preferencesRepository.setAutoFocusSearch(enabled)
+    fun setAutoFocusSearch(enabled: Boolean) {
+        if (!isStartupRecoveryCompleted) return
+        viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
+            preferencesRepository.setAutoFocusSearch(enabled)
+        }
     }
 
-    fun setSwipeDownAction(action: SwipeDownAction) = viewModelScope.launch {
-        preferencesRepository.setSwipeDownAction(action)
+    fun setSwipeDownAction(action: SwipeDownAction) {
+        if (!isStartupRecoveryCompleted) return
+        viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
+            preferencesRepository.setSwipeDownAction(action)
+        }
     }
 
     fun resetAllSettings(doneMessage: String) {
+        if (!isStartupRecoveryCompleted) return
         viewModelScope.launch {
+            if (!isStartupRecoveryCompleted) return@launch
             appRepository.setSelectedIconPack(null)
             notificationDotStore.setEnabled(false)
             preferencesRepository.resetAllPreferences()

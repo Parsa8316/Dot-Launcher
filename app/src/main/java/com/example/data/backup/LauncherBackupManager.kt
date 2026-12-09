@@ -31,21 +31,31 @@ import org.json.JSONObject
  * - Never exports notification data, cached bitmaps, APKs, or runtime widget host IDs.
  * - Strictly validates file size, JSON syntax, schema version, IDs, enums, and component keys
  *   BEFORE mutating any local database or DataStore state.
- * - Coordinates Room (SQLite) and DataStore (protobuf) via a durable Room-backed rollback journal
- *   (`restore_journal`) written inside the same SQLite transaction as the new workspace:
+ * - Room (SQLite) and Jetpack DataStore (protobuf file) are independent persistence engines and
+ *   do NOT provide a single cross-store ACID transaction. Instead, this manager implements a
+ *   durable journal-based compensating transaction strategy (`restore_journal`):
+ *     0. Verify no unresolved/corrupted `restore_journal` exists. If a valid pending journal
+ *        exists from an earlier interruption, resolve it first; if recovery fails or the journal
+ *        is corrupted/unsupported, abort without overwriting or deleting the journal.
  *     1. Capture exact pre-restore Room snapshot (including live bound `appWidgetId`s) and
  *        pre-restore DataStore preferences.
- *     2. Atomically replace the Room workspace and write the `ROOM_COMMITTED` rollback journal.
- *     3. Apply restored preferences to DataStore.
- *     4. Clear the rollback journal.
- *     5. Return obsolete `previousWidgetIdsToRelease` ONLY after Steps 2, 3, and 4 all succeed.
- * - If Room fails, DataStore is untouched and old widget IDs remain intact.
- * - If DataStore or journal finalization fails, live rollback immediately restores the exact
- *   pre-restore Room workspace (including bound widget IDs) and pre-restore preferences, and
- *   reports failure without deleting any old widget IDs.
- * - If the process dies between Step 2 and Step 4, [recoverInterruptedRestoreIfNeeded] detects
- *   the persisted rollback journal on next launch and restores both DataStore and Room cleanly
- *   to the pre-restore state with existing widget IDs preserved.
+ *     2. Atomically replace the Room workspace and write the `ROOM_COMMITTED` rollback journal
+ *        (schema-versioned via `journalSchemaVersion = 1`) in a single Room SQLite transaction.
+ *     3. Apply restored preferences to DataStore and verify read-back.
+ *     4. Clear `restore_journal` and verify it is cleared.
+ *     5. Return obsolete `previousWidgetIdsToRelease` ONLY after Steps 2, 3, and 4 all succeed
+ *        and are verified.
+ * - Coordinated Rollback & Journal Preservation:
+ *     - Rollback restores DataStore first, verifies DataStore read-back, and ONLY THEN restores
+ *       Room and clears `restore_journal` inside a single verified Room transaction.
+ *     - If DataStore rollback fails (or fails verification), `restore_journal` is NEVER cleared,
+ *       rollback is explicitly reported as incomplete (`rollbackSucceeded = false`,
+ *       `recoveryPending = true`), and original widget IDs are NOT released.
+ *     - If Room rollback fails, SQLite rolls back the transaction, `restore_journal` remains
+ *       intact, and failure is reported honestly.
+ *     - Corrupted, incomplete, or unsupported journals are NEVER deleted automatically; they are
+ *       preserved intact and block destructive startup/restore operations.
+ *     - Retrying recovery is idempotent and never duplicates pages, folders, or apps.
  * - Restored widgets are always stored as unbound metadata placeholders (`needsRebind = true`).
  */
 object LauncherBackupManager {
@@ -53,10 +63,30 @@ object LauncherBackupManager {
     private val COMPONENT_KEY_REGEX = Regex("""^[a-zA-Z0-9._-]+/[a-zA-Z0-9._$-]+$""")
     private val PACKAGE_NAME_REGEX = Regex("""^[a-zA-Z0-9._-]+$""")
 
+    private sealed interface JournalValidationResult {
+        data class Valid(
+            val previousSnapshot: WorkspaceSnapshot,
+            val previousPreferences: LauncherPreferences
+        ) : JournalValidationResult
+
+        data class Invalid(
+            val reason: RecoveryFailureReason,
+            val detail: String
+        ) : JournalValidationResult
+    }
+
+    private sealed interface CoordinatedRollbackResult {
+        data object VerifiedComplete : CoordinatedRollbackResult
+        data class Incomplete(
+            val reason: RecoveryFailureReason,
+            val detail: String
+        ) : CoordinatedRollbackResult
+    }
+
     fun exportToJson(
         preferences: LauncherPreferences,
         workspace: WorkspaceSnapshot,
-        appVersion: String = "1.5.1",
+        appVersion: String = "1.5.2",
         exportedAtEpochMs: Long = System.currentTimeMillis()
     ): String {
         val root = JSONObject()
@@ -123,10 +153,10 @@ object LauncherBackupManager {
 
         val root = try {
             JSONObject(rawJson)
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             return BackupParseResult.Invalid(
                 BackupErrorType.INVALID_JSON,
-                "Malformed JSON: ${e.message ?: "parse error"}"
+                "Malformed backup JSON."
             )
         }
 
@@ -136,7 +166,11 @@ object LauncherBackupManager {
                 "Missing schemaVersion."
             )
         }
-        val schemaVersion = root.optInt("schemaVersion", -1)
+        val schemaVersion = readExactInt(root, "schemaVersion")
+            ?: return BackupParseResult.Invalid(
+                BackupErrorType.VALIDATION_FAILED,
+                "Invalid schemaVersion type."
+            )
         if (schemaVersion != BACKUP_SCHEMA_VERSION) {
             return BackupParseResult.Invalid(
                 BackupErrorType.UNSUPPORTED_SCHEMA_VERSION,
@@ -162,7 +196,11 @@ object LauncherBackupManager {
             )
         }
 
-        val preferences = parsePreferences(prefsObj, allowInternalFields = false)
+        val preferences = parsePreferences(
+            obj = prefsObj,
+            allowInternalFields = false,
+            requireStrictJournalFields = false
+        )
             ?: return BackupParseResult.Invalid(
                 BackupErrorType.VALIDATION_FAILED,
                 "Invalid or corrupted preference values."
@@ -180,8 +218,8 @@ object LauncherBackupManager {
                 )
 
             if (pageObj.has("id") && !pageObj.isNull("id")) {
-                val pageId = pageObj.optLong("id", Long.MIN_VALUE)
-                if (pageId == Long.MIN_VALUE || !seenPageIds.add(pageId)) {
+                val pageId = readExactLong(pageObj, "id")
+                if (pageId == null || !seenPageIds.add(pageId)) {
                     return BackupParseResult.Invalid(
                         BackupErrorType.VALIDATION_FAILED,
                         "Duplicate or invalid page ID at index $p."
@@ -189,7 +227,7 @@ object LauncherBackupManager {
                 }
             }
 
-            val title = pageObj.optString("title", "").trim()
+            val title = readString(pageObj, "title")?.trim().orEmpty()
             if (title.isEmpty() || title.length > 64) {
                 return BackupParseResult.Invalid(
                     BackupErrorType.VALIDATION_FAILED,
@@ -218,29 +256,29 @@ object LauncherBackupManager {
                     )
 
                 if (itemObj.has("id") && !itemObj.isNull("id")) {
-                    val itemId = itemObj.optLong("id", Long.MIN_VALUE)
-                    if (itemId == Long.MIN_VALUE || !seenItemIds.add(itemId)) {
+                    val itemId = readExactLong(itemObj, "id")
+                    if (itemId == null || !seenItemIds.add(itemId)) {
                         return BackupParseResult.Invalid(
                             BackupErrorType.VALIDATION_FAILED,
-                            "Duplicate or invalid item ID $itemId."
+                            "Duplicate or invalid item ID at page $p index $i."
                         )
                     }
                 }
 
-                when (val type = itemObj.optString("type", "")) {
+                when (val type = readString(itemObj, "type").orEmpty()) {
                     WorkspaceItemType.APP -> {
-                        val comp = itemObj.optString("componentKey", "").trim()
+                        val comp = readString(itemObj, "componentKey")?.trim().orEmpty()
                         if (!isValidComponentKey(comp)) {
                             return BackupParseResult.Invalid(
                                 BackupErrorType.VALIDATION_FAILED,
-                                "Invalid app componentKey: '$comp'."
+                                "Invalid app componentKey at page $p index $i."
                             )
                         }
                         parsedItems += RestoreItemSpec.App(comp)
                     }
 
                     WorkspaceItemType.FOLDER -> {
-                        val folderName = itemObj.optString("name", "").trim()
+                        val folderName = readString(itemObj, "name")?.trim().orEmpty()
                         if (folderName.isEmpty() || folderName.length > 64) {
                             return BackupParseResult.Invalid(
                                 BackupErrorType.VALIDATION_FAILED,
@@ -255,16 +293,17 @@ object LauncherBackupManager {
                         if (appsArr.length() > WorkspaceRepository.MAX_APPS_PER_FOLDER) {
                             return BackupParseResult.Invalid(
                                 BackupErrorType.VALIDATION_FAILED,
-                                "Folder '$folderName' exceeds maximum app limit."
+                                "Folder on page $p exceeds maximum app limit."
                             )
                         }
                         val folderKeys = mutableListOf<String>()
                         for (a in 0 until appsArr.length()) {
-                            val appKey = appsArr.optString(a, "").trim()
+                            val rawElem = appsArr.opt(a)
+                            val appKey = (rawElem as? String)?.trim().orEmpty()
                             if (!isValidComponentKey(appKey)) {
                                 return BackupParseResult.Invalid(
                                     BackupErrorType.VALIDATION_FAILED,
-                                    "Invalid componentKey '$appKey' inside folder '$folderName'."
+                                    "Invalid componentKey inside folder on page $p."
                                 )
                             }
                             folderKeys += appKey
@@ -276,16 +315,16 @@ object LauncherBackupManager {
                     }
 
                     WorkspaceItemType.WIDGET -> {
-                        val provider = itemObj.optString("providerComponent", "").trim()
+                        val provider = readString(itemObj, "providerComponent")?.trim().orEmpty()
                         if (!isValidComponentKey(provider)) {
                             return BackupParseResult.Invalid(
                                 BackupErrorType.VALIDATION_FAILED,
-                                "Invalid widget providerComponent: '$provider'."
+                                "Invalid widget providerComponent on page $p."
                             )
                         }
-                        val label = itemObj.optString("label", "").trim().take(64)
-                        val colSpan = itemObj.optInt("colSpan", -1)
-                        val rowSpan = itemObj.optInt("rowSpan", -1)
+                        val label = readString(itemObj, "label")?.trim().orEmpty().take(64)
+                        val colSpan = readExactInt(itemObj, "colSpan") ?: -1
+                        val rowSpan = readExactInt(itemObj, "rowSpan") ?: -1
                         if (colSpan !in 1..5 || rowSpan !in 1..5) {
                             return BackupParseResult.Invalid(
                                 BackupErrorType.VALIDATION_FAILED,
@@ -302,7 +341,7 @@ object LauncherBackupManager {
 
                     else -> return BackupParseResult.Invalid(
                         BackupErrorType.VALIDATION_FAILED,
-                        "Unknown workspace item type '$type'."
+                        "Unknown workspace item type at page $p index $i."
                     )
                 }
             }
@@ -313,8 +352,8 @@ object LauncherBackupManager {
         return BackupParseResult.Valid(
             LauncherBackupPayload(
                 schemaVersion = schemaVersion,
-                appVersion = root.optString("appVersion", "1.5.1"),
-                exportedAtEpochMs = root.optLong("exportedAtEpochMs", 0L),
+                appVersion = readString(root, "appVersion") ?: "1.5.2",
+                exportedAtEpochMs = readExactLong(root, "exportedAtEpochMs") ?: 0L,
                 preferences = preferences,
                 pages = parsedPages
             )
@@ -322,13 +361,18 @@ object LauncherBackupManager {
     }
 
     /**
-     * Validates and performs a coordinated, recoverable two-phase restore across Room and DataStore.
+     * Validates and performs a coordinated, journal-backed restore across Room and DataStore.
      *
      * Guarantees:
-     * - Existing state and bound widget IDs are untouched if validation or Room fails.
-     * - If DataStore or journal finalization fails after Room commits, both Room (with original
-     *   bound `appWidgetId`s) and DataStore are rolled back to their pre-restore state and failure
-     *   is returned without releasing any old widget IDs.
+     * - Existing pending/corrupted journals are never silently overwritten. A valid pending journal
+     *   is recovered first; a corrupted/unrecoverable journal aborts the restore immediately.
+     * - Existing state and bound widget IDs are untouched if validation or Phase 1 (Room) fails.
+     * - If Phase 2 (DataStore) or Phase 3 (journal finalization) fails after Room commits,
+     *   coordinated rollback attempts to restore and verify BOTH DataStore and Room.
+     * - The restore journal is NEVER cleared unless BOTH DataStore and Room rollback succeed and
+     *   pass verification. If rollback fails in either store, the journal remains intact and the
+     *   returned [BackupRestoreResult.Failure] explicitly sets `rollbackSucceeded = false` and
+     *   `recoveryPending = true`.
      * - Callers must only release [BackupRestoreResult.Success.previousWidgetIdsToRelease] when
      *   this function returns [BackupRestoreResult.Success].
      */
@@ -341,10 +385,55 @@ object LauncherBackupManager {
     ): BackupRestoreResult {
         val parsed = when (val result = parseAndValidate(rawJson)) {
             is BackupParseResult.Invalid -> {
-                return BackupRestoreResult.Failure(result.errorType, result.detail)
+                return BackupRestoreResult.Failure(
+                    errorType = result.errorType,
+                    detail = result.detail,
+                    rollbackSucceeded = true,
+                    recoveryPending = false
+                )
             }
 
             is BackupParseResult.Valid -> result.payload
+        }
+
+        // Phase 0a: Inspect existing restore_journal BEFORE mutating anything.
+        // Never overwrite an existing corrupted or unresolved journal with a new restore.
+        val existingJournal = try {
+            workspaceRepository.getRestoreJournal()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            return BackupRestoreResult.Failure(
+                errorType = BackupErrorType.PERSISTENCE_ERROR,
+                detail = safeDiagnostic("journal_precheck", t),
+                rollbackSucceeded = false,
+                recoveryPending = true,
+                failureReason = RecoveryFailureReason.JOURNAL_READ_FAILED
+            )
+        }
+
+        if (existingJournal != null) {
+            when (
+                val recovery = recoverInterruptedRestoreIfNeeded(
+                    workspaceRepository = workspaceRepository,
+                    preferencesRepository = preferencesRepository
+                )
+            ) {
+                RestoreRecoveryResult.NoPendingRecovery,
+                RestoreRecoveryResult.RolledBackInterruptedRestore -> {
+                    // Pending valid journal was cleanly rolled back and verified; safe to proceed.
+                }
+
+                is RestoreRecoveryResult.RecoveryFailed -> {
+                    return BackupRestoreResult.Failure(
+                        errorType = BackupErrorType.PERSISTENCE_ERROR,
+                        detail = "Existing restore journal could not be resolved; restore aborted to preserve recovery data (${recovery.detail}).",
+                        rollbackSucceeded = false,
+                        recoveryPending = true,
+                        failureReason = recovery.reason
+                    )
+                }
+            }
         }
 
         var skippedMissingApps = 0
@@ -403,7 +492,7 @@ object LauncherBackupManager {
             hasInitializedDefaults = true
         )
 
-        // Phase 0: Capture exact before-images from both persistence stores before any mutation.
+        // Phase 0b: Capture exact before-images from both persistence stores before any mutation.
         val previousSnapshot: WorkspaceSnapshot
         val previousPrefs: LauncherPreferences
         try {
@@ -413,13 +502,18 @@ object LauncherBackupManager {
             throw ce
         } catch (t: Throwable) {
             return BackupRestoreResult.Failure(
-                BackupErrorType.PERSISTENCE_ERROR,
-                "Failed to read current launcher state before restore: ${t.message ?: "storage error"}"
+                errorType = BackupErrorType.PERSISTENCE_ERROR,
+                detail = safeDiagnostic("pre_restore_snapshot", t),
+                rollbackSucceeded = true,
+                recoveryPending = false
             )
         }
 
         val previousWorkspaceJson = encodeExactSnapshot(previousSnapshot)
-        val previousPreferencesJson = encodePreferences(previousPrefs, includeInternalFields = true).toString()
+        val previousPreferencesJson = encodePreferences(
+            preferences = previousPrefs,
+            includeInternalFields = true
+        ).toString()
 
         // Phase 1: Atomically replace Room workspace + persist durable rollback journal in one transaction.
         val commitResult = try {
@@ -431,7 +525,7 @@ object LauncherBackupManager {
                     previousWorkspaceJson = previousWorkspaceJson,
                     previousPreferencesJson = previousPreferencesJson,
                     targetPreferencesJson = encodePreferences(
-                        targetPrefsWithPage,
+                        preferences = targetPrefsWithPage,
                         includeInternalFields = true
                     ).toString(),
                     previousWidgetIdsCsv = prevWidgetIds.joinToString(","),
@@ -443,61 +537,91 @@ object LauncherBackupManager {
         } catch (t: Throwable) {
             // Room transaction rolled back automatically; DataStore and old widget IDs were never touched.
             return BackupRestoreResult.Failure(
-                BackupErrorType.PERSISTENCE_ERROR,
-                "Workspace database restore failed: ${t.message ?: "database error"}"
+                errorType = BackupErrorType.PERSISTENCE_ERROR,
+                detail = safeDiagnostic("phase1_room_commit", t),
+                rollbackSucceeded = true,
+                recoveryPending = false
             )
         }
 
         val firstPageId = commitResult.newSnapshot.pages.firstOrNull()?.id ?: -1L
+        val expectedRestoredPrefs = effectivePrefs.copy(activeHomePageId = firstPageId)
 
-        // Phase 2: Commit preferences to DataStore. On failure, roll back Room to exact pre-restore snapshot.
+        // Phase 2: Commit preferences to DataStore and verify read-back.
+        // On cancellation, leave restore_journal intact for deterministic startup recovery.
+        // On failure, run verified coordinated rollback; NEVER clear restore_journal unless
+        // both DataStore and Room rollback succeed and verify.
         try {
             preferencesRepository.applyRestoredPreferences(effectivePrefs, firstPageId)
+            val verifiedPrefs = preferencesRepository.readCurrentPreferences()
+            if (!preferencesEquivalent(verifiedPrefs, expectedRestoredPrefs)) {
+                throw IllegalStateException("Preferences verification mismatch after restore")
+            }
         } catch (ce: CancellationException) {
-            rollbackBothStoresQuietly(
-                previousSnapshot = previousSnapshot,
-                previousPrefs = previousPrefs,
-                workspaceRepository = workspaceRepository,
-                preferencesRepository = preferencesRepository,
-                restorePreferences = false
-            )
             throw ce
-        } catch (t: Throwable) {
-            rollbackBothStoresQuietly(
-                previousSnapshot = previousSnapshot,
-                previousPrefs = previousPrefs,
-                workspaceRepository = workspaceRepository,
-                preferencesRepository = preferencesRepository,
-                restorePreferences = true
-            )
-            return BackupRestoreResult.Failure(
-                BackupErrorType.PERSISTENCE_ERROR,
-                "Preferences restore failed; previous layout and widgets were restored: ${t.message ?: "datastore error"}"
-            )
+        } catch (phase2Error: Throwable) {
+            val originalErrorDetail = safeDiagnostic("phase2_datastore_commit", phase2Error)
+            return when (
+                val rollback = executeCoordinatedRollback(
+                    previousSnapshot = previousSnapshot,
+                    previousPrefs = previousPrefs,
+                    workspaceRepository = workspaceRepository,
+                    preferencesRepository = preferencesRepository
+                )
+            ) {
+                CoordinatedRollbackResult.VerifiedComplete -> BackupRestoreResult.Failure(
+                    errorType = BackupErrorType.PERSISTENCE_ERROR,
+                    detail = "Restore failed ($originalErrorDetail); previous workspace and preferences were verified and rolled back.",
+                    rollbackSucceeded = true,
+                    recoveryPending = false
+                )
+
+                is CoordinatedRollbackResult.Incomplete -> BackupRestoreResult.Failure(
+                    errorType = BackupErrorType.PERSISTENCE_ERROR,
+                    detail = "Restore failed ($originalErrorDetail); rollback incomplete (${rollback.detail}). Recovery journal preserved.",
+                    rollbackSucceeded = false,
+                    recoveryPending = true,
+                    failureReason = rollback.reason
+                )
+            }
         }
 
-        // Phase 3: Finalize by clearing the durable rollback journal.
-        // If clearing fails, roll back both stores so process restart and live state remain consistent
-        // and never delete old widget IDs without a clean commit.
+        // Phase 3: Finalize by clearing the durable rollback journal and verifying cleanup.
         try {
             workspaceRepository.clearRestoreJournal()
+            if (workspaceRepository.getRestoreJournal() != null) {
+                throw IllegalStateException("Restore journal remained present after clear")
+            }
         } catch (ce: CancellationException) {
             throw ce
-        } catch (t: Throwable) {
-            rollbackBothStoresQuietly(
-                previousSnapshot = previousSnapshot,
-                previousPrefs = previousPrefs,
-                workspaceRepository = workspaceRepository,
-                preferencesRepository = preferencesRepository,
-                restorePreferences = true
-            )
-            return BackupRestoreResult.Failure(
-                BackupErrorType.PERSISTENCE_ERROR,
-                "Failed to finalize restore journal; previous state restored: ${t.message ?: "database error"}"
-            )
+        } catch (phase3Error: Throwable) {
+            val originalErrorDetail = safeDiagnostic("phase3_journal_clear", phase3Error)
+            return when (
+                val rollback = executeCoordinatedRollback(
+                    previousSnapshot = previousSnapshot,
+                    previousPrefs = previousPrefs,
+                    workspaceRepository = workspaceRepository,
+                    preferencesRepository = preferencesRepository
+                )
+            ) {
+                CoordinatedRollbackResult.VerifiedComplete -> BackupRestoreResult.Failure(
+                    errorType = BackupErrorType.PERSISTENCE_ERROR,
+                    detail = "Journal finalization failed ($originalErrorDetail); previous workspace and preferences were verified and rolled back.",
+                    rollbackSucceeded = true,
+                    recoveryPending = false
+                )
+
+                is CoordinatedRollbackResult.Incomplete -> BackupRestoreResult.Failure(
+                    errorType = BackupErrorType.PERSISTENCE_ERROR,
+                    detail = "Journal finalization failed ($originalErrorDetail); rollback incomplete (${rollback.detail}). Recovery journal preserved.",
+                    rollbackSucceeded = false,
+                    recoveryPending = true,
+                    failureReason = rollback.reason
+                )
+            }
         }
 
-        // Phase 4: Both stores committed and journal finalized — safe to return old widget IDs for release.
+        // Phase 4: Both stores committed, verified, and journal finalized — safe to release old widget IDs.
         return BackupRestoreResult.Success(
             summary = BackupRestoreSummary(
                 pageCount = commitResult.newSnapshot.pages.size,
@@ -512,9 +636,17 @@ object LauncherBackupManager {
     }
 
     /**
-     * Checks on startup for an uncommitted `restore_journal` entry left behind by process death
-     * during a previous restore. If found, rolls both DataStore and Room back to the exact
-     * pre-restore state (preserving all original bound AppWidget IDs) and clears the journal.
+     * Checks on startup (or retry) for an uncommitted `restore_journal` entry left behind by
+     * process death or partial rollback failure.
+     *
+     * Guarantees:
+     * - Strictly validates journal schema version, phase, IDs, workspace consistency, and
+     *   preferences before mutating either store.
+     * - NEVER deletes a corrupted, incomplete, or unsupported journal; preserves it intact and
+     *   returns [RestoreRecoveryResult.RecoveryFailed].
+     * - Restores and verifies DataStore FIRST, and ONLY THEN restores Room and clears the journal
+     *   atomically inside Room's transaction.
+     * - Safe and idempotent to retry any number of times without duplicating apps, folders, or pages.
      */
     suspend fun recoverInterruptedRestoreIfNeeded(
         workspaceRepository: WorkspaceRepository,
@@ -526,55 +658,543 @@ object LauncherBackupManager {
             throw ce
         } catch (t: Throwable) {
             return RestoreRecoveryResult.RecoveryFailed(
-                "Unable to inspect restore journal: ${t.message ?: "database error"}"
+                detail = safeDiagnostic("journal_read", t),
+                reason = RecoveryFailureReason.JOURNAL_READ_FAILED,
+                journalPreserved = true
             )
         } ?: return RestoreRecoveryResult.NoPendingRecovery
 
-        val previousSnapshot = decodeExactSnapshot(journal.previousWorkspaceJson)
-        val previousPrefs = runCatching {
-            parsePreferences(JSONObject(journal.previousPreferencesJson), allowInternalFields = true)
-        }.getOrNull()
+        val validated = when (val validation = parseAndValidateJournal(journal)) {
+            is JournalValidationResult.Invalid -> {
+                // CRITICAL: Never delete a corrupted or unsupported journal automatically.
+                return RestoreRecoveryResult.RecoveryFailed(
+                    detail = validation.detail,
+                    reason = validation.reason,
+                    journalPreserved = true
+                )
+            }
 
-        if (previousSnapshot == null || previousPrefs == null) {
-            // Corrupted journal cannot be replayed; clear it so startup does not loop forever.
-            runCatching { workspaceRepository.clearRestoreJournal() }
-            return RestoreRecoveryResult.RecoveryFailed("Restore journal payload was unreadable.")
+            is JournalValidationResult.Valid -> validation
         }
 
-        return try {
+        return when (
+            val rollback = executeCoordinatedRollback(
+                previousSnapshot = validated.previousSnapshot,
+                previousPrefs = validated.previousPreferences,
+                workspaceRepository = workspaceRepository,
+                preferencesRepository = preferencesRepository
+            )
+        ) {
+            CoordinatedRollbackResult.VerifiedComplete ->
+                RestoreRecoveryResult.RolledBackInterruptedRestore
+
+            is CoordinatedRollbackResult.Incomplete ->
+                RestoreRecoveryResult.RecoveryFailed(
+                    detail = rollback.detail,
+                    reason = rollback.reason,
+                    journalPreserved = true
+                )
+        }
+    }
+
+    /**
+     * Coordinated, verified rollback across DataStore and Room.
+     *
+     * Ordering & journal-preservation guarantee:
+     * 1. Attempt DataStore rollback to [previousPrefs] and verify read-back matches expected
+     *    preferences. Track outcome explicitly without swallowing errors.
+     * 2. Attempt Room rollback to [previousSnapshot] passing `clearJournal = dataStoreRestored`:
+     *    - If DataStore succeeded and verified, Room restores the exact workspace, verifies
+     *      in-transaction row equivalence, and clears `restore_journal` in one SQLite transaction.
+     *    - If DataStore failed, Room still attempts to restore the previous workspace while
+     *      keeping `restore_journal` strictly intact (`clearJournal = false`).
+     * 3. Verify post-commit Room snapshot equivalence (and journal removal when DataStore succeeded).
+     * 4. Report [CoordinatedRollbackResult.VerifiedComplete] ONLY when BOTH stores succeeded,
+     *    passed verification, and `restore_journal` was confirmed cleared. Otherwise return
+     *    [CoordinatedRollbackResult.Incomplete] with exact reason (`DATASTORE_ROLLBACK_FAILED`,
+     *    `ROOM_ROLLBACK_FAILED`, `BOTH_STORES_ROLLBACK_FAILED`, or `VERIFICATION_FAILED`) while
+     *    keeping `restore_journal` preserved for retry.
+     */
+    private suspend fun executeCoordinatedRollback(
+        previousSnapshot: WorkspaceSnapshot,
+        previousPrefs: LauncherPreferences,
+        workspaceRepository: WorkspaceRepository,
+        preferencesRepository: PreferencesBackupStore
+    ): CoordinatedRollbackResult {
+        // Step 1: Restore and verify DataStore BEFORE deciding whether restore_journal may be cleared.
+        var dataStoreRestored = false
+        var dataStoreFailureReason = RecoveryFailureReason.DATASTORE_ROLLBACK_FAILED
+        var dataStoreErrorDetail: String? = null
+        try {
             preferencesRepository.applyRestoredPreferences(
                 restored = previousPrefs,
                 firstPageId = previousPrefs.activeHomePageId
             )
-            workspaceRepository.rollbackRestoreToSnapshot(previousSnapshot)
-            RestoreRecoveryResult.RolledBackInterruptedRestore
+            val verifiedPrefs = preferencesRepository.readCurrentPreferences()
+            if (preferencesEquivalent(verifiedPrefs, previousPrefs)) {
+                dataStoreRestored = true
+            } else {
+                dataStoreFailureReason = RecoveryFailureReason.VERIFICATION_FAILED
+                dataStoreErrorDetail = "datastore_rollback_verification_mismatch"
+            }
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            RestoreRecoveryResult.RecoveryFailed(
-                "Interrupted restore rollback failed: ${t.message ?: "storage error"}"
+            dataStoreFailureReason = RecoveryFailureReason.DATASTORE_ROLLBACK_FAILED
+            dataStoreErrorDetail = safeDiagnostic("datastore_rollback", t)
+        }
+
+        // Step 2: Restore Room. Clear restore_journal ONLY if DataStore rollback succeeded & verified.
+        var roomRestored = false
+        var roomFailureReason = RecoveryFailureReason.ROOM_ROLLBACK_FAILED
+        var roomErrorDetail: String? = null
+        try {
+            workspaceRepository.rollbackRestoreToSnapshot(
+                snapshot = previousSnapshot,
+                clearJournal = dataStoreRestored
             )
+            val verifiedSnapshot = workspaceRepository.getSnapshot()
+            if (!snapshotsEquivalent(verifiedSnapshot, previousSnapshot)) {
+                roomFailureReason = RecoveryFailureReason.VERIFICATION_FAILED
+                roomErrorDetail = "room_rollback_verification_mismatch"
+            } else if (dataStoreRestored && workspaceRepository.getRestoreJournal() != null) {
+                roomFailureReason = RecoveryFailureReason.ROOM_ROLLBACK_FAILED
+                roomErrorDetail = "restore_journal_not_cleared"
+            } else {
+                roomRestored = true
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            roomFailureReason = RecoveryFailureReason.ROOM_ROLLBACK_FAILED
+            roomErrorDetail = safeDiagnostic("room_rollback", t)
+        }
+
+        return when {
+            dataStoreRestored && roomRestored ->
+                CoordinatedRollbackResult.VerifiedComplete
+
+            !dataStoreRestored && !roomRestored ->
+                CoordinatedRollbackResult.Incomplete(
+                    reason = RecoveryFailureReason.BOTH_STORES_ROLLBACK_FAILED,
+                    detail = "${dataStoreErrorDetail ?: "datastore_rollback_failed"}; ${roomErrorDetail ?: "room_rollback_failed"}"
+                )
+
+            !dataStoreRestored ->
+                CoordinatedRollbackResult.Incomplete(
+                    reason = dataStoreFailureReason,
+                    detail = "${dataStoreErrorDetail ?: "datastore_rollback_failed"}; room_rollback: restored_journal_preserved"
+                )
+
+            else ->
+                CoordinatedRollbackResult.Incomplete(
+                    reason = roomFailureReason,
+                    detail = roomErrorDetail ?: "room_rollback_failed"
+                )
         }
     }
 
-    private suspend fun rollbackBothStoresQuietly(
-        previousSnapshot: WorkspaceSnapshot,
-        previousPrefs: LauncherPreferences,
-        workspaceRepository: WorkspaceRepository,
-        preferencesRepository: PreferencesBackupStore,
-        restorePreferences: Boolean
-    ) {
-        if (restorePreferences) {
-            runCatching {
-                preferencesRepository.applyRestoredPreferences(
-                    restored = previousPrefs,
-                    firstPageId = previousPrefs.activeHomePageId
+    private fun parseAndValidateJournal(journal: RestoreJournalEntity): JournalValidationResult {
+        if (journal.id != RestoreJournalEntity.SINGLETON_ID) {
+            return JournalValidationResult.Invalid(
+                reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                detail = "Invalid restore journal singleton ID."
+            )
+        }
+
+        if (journal.phase.isBlank()) {
+            return JournalValidationResult.Invalid(
+                reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                detail = "Missing restore journal phase."
+            )
+        }
+        if (journal.phase != RestoreJournalPhase.ROOM_COMMITTED) {
+            return JournalValidationResult.Invalid(
+                reason = RecoveryFailureReason.UNSUPPORTED_JOURNAL_VERSION,
+                detail = "Unsupported restore journal phase."
+            )
+        }
+
+        if (journal.previousWidgetIdsCsv.isNotBlank()) {
+            val tokens = journal.previousWidgetIdsCsv.split(",")
+            for (rawToken in tokens) {
+                val parsedId = rawToken.trim().toIntOrNull()
+                if (parsedId == null || parsedId <= 0 || parsedId == AppWidgetManager.INVALID_APPWIDGET_ID) {
+                    return JournalValidationResult.Invalid(
+                        reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                        detail = "Invalid widget ID list in restore journal."
+                    )
+                }
+            }
+        }
+
+        val workspaceResult = parseStrictJournalSnapshot(journal.previousWorkspaceJson)
+        val previousSnapshot = when (workspaceResult) {
+            is SnapshotValidationResult.Invalid -> {
+                return JournalValidationResult.Invalid(
+                    reason = workspaceResult.reason,
+                    detail = workspaceResult.detail
+                )
+            }
+
+            is SnapshotValidationResult.Valid -> workspaceResult.snapshot
+        }
+
+        val prefsResult = parseStrictJournalPreferences(
+            rawJson = journal.previousPreferencesJson,
+            snapshot = previousSnapshot
+        )
+        val previousPrefs = when (prefsResult) {
+            is PreferencesValidationResult.Invalid -> {
+                return JournalValidationResult.Invalid(
+                    reason = prefsResult.reason,
+                    detail = prefsResult.detail
+                )
+            }
+
+            is PreferencesValidationResult.Valid -> prefsResult.preferences
+        }
+
+        return JournalValidationResult.Valid(
+            previousSnapshot = previousSnapshot,
+            previousPreferences = previousPrefs
+        )
+    }
+
+    private sealed interface SnapshotValidationResult {
+        data class Valid(val snapshot: WorkspaceSnapshot) : SnapshotValidationResult
+        data class Invalid(val reason: RecoveryFailureReason, val detail: String) : SnapshotValidationResult
+    }
+
+    private sealed interface PreferencesValidationResult {
+        data class Valid(val preferences: LauncherPreferences) : PreferencesValidationResult
+        data class Invalid(val reason: RecoveryFailureReason, val detail: String) : PreferencesValidationResult
+    }
+
+    /**
+     * Explicit, non-destructive validation and in-memory compatibility normalization for journal
+     * workspace snapshots.
+     *
+     * Supports:
+     * - Current schema: `"journalSchemaVersion": 1`
+     * - Legacy v1.5.1 journals: missing `"journalSchemaVersion"` key, explicitly adapted in memory
+     *   without modifying the persisted database row, while enforcing all strict structural checks.
+     */
+    private fun parseStrictJournalSnapshot(rawJson: String): SnapshotValidationResult {
+        if (rawJson.isBlank() || rawJson.toByteArray(Charsets.UTF_8).size > MAX_BACKUP_SIZE_BYTES) {
+            return SnapshotValidationResult.Invalid(
+                reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                detail = "Restore journal workspace payload is empty or oversized."
+            )
+        }
+
+        val root = try {
+            JSONObject(rawJson)
+        } catch (_: Exception) {
+            return SnapshotValidationResult.Invalid(
+                reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                detail = "Restore journal workspace JSON is malformed."
+            )
+        }
+
+        // Explicit schema version check (non-destructive legacy v1.5.1 compatibility if absent)
+        if (root.has("journalSchemaVersion")) {
+            if (root.isNull("journalSchemaVersion")) {
+                return SnapshotValidationResult.Invalid(
+                    reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                    detail = "Restore journal schema version is null."
+                )
+            }
+            val version = readExactInt(root, "journalSchemaVersion")
+                ?: return SnapshotValidationResult.Invalid(
+                    reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                    detail = "Restore journal schema version has invalid type."
+                )
+            if (version != JOURNAL_SCHEMA_VERSION) {
+                return SnapshotValidationResult.Invalid(
+                    reason = RecoveryFailureReason.UNSUPPORTED_JOURNAL_VERSION,
+                    detail = "Unsupported restore journal schema version: $version."
                 )
             }
         }
-        runCatching {
-            workspaceRepository.rollbackRestoreToSnapshot(previousSnapshot)
+
+        val pagesArr = root.optJSONArray("pages")
+            ?: return SnapshotValidationResult.Invalid(
+                reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                detail = "Restore journal workspace is missing pages array."
+            )
+        if (pagesArr.length() > WorkspaceRepository.MAX_PAGES) {
+            return SnapshotValidationResult.Invalid(
+                reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                detail = "Restore journal exceeds maximum page count."
+            )
         }
+
+        val seenPageIds = HashSet<Long>()
+        val seenItemIds = HashSet<Long>()
+        val seenComponents = HashSet<String>()
+        val pages = mutableListOf<HomePageModel>()
+
+        for (p in 0 until pagesArr.length()) {
+            val pageObj = pagesArr.optJSONObject(p)
+                ?: return SnapshotValidationResult.Invalid(
+                    reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                    detail = "Restore journal page entry is not an object."
+                )
+
+            val pageId = readExactLong(pageObj, "id")
+            if (pageId == null || pageId <= 0L || !seenPageIds.add(pageId)) {
+                return SnapshotValidationResult.Invalid(
+                    reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                    detail = "Restore journal has missing, non-positive, or duplicate page ID."
+                )
+            }
+
+            val title = readString(pageObj, "title")?.trim().orEmpty()
+            if (title.isEmpty() || title.length > 64) {
+                return SnapshotValidationResult.Invalid(
+                    reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                    detail = "Restore journal page has missing or invalid title."
+                )
+            }
+
+            val sortOrder = readExactInt(pageObj, "sortOrder")
+            if (sortOrder == null || sortOrder < 0) {
+                return SnapshotValidationResult.Invalid(
+                    reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                    detail = "Restore journal page has missing or invalid sortOrder."
+                )
+            }
+
+            val itemsArr = pageObj.optJSONArray("items")
+                ?: return SnapshotValidationResult.Invalid(
+                    reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                    detail = "Restore journal page is missing items array."
+                )
+            if (itemsArr.length() > WorkspaceRepository.MAX_ITEMS_PER_PAGE) {
+                return SnapshotValidationResult.Invalid(
+                    reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                    detail = "Restore journal page exceeds maximum item count."
+                )
+            }
+
+            val items = mutableListOf<WorkspaceItemModel>()
+            for (i in 0 until itemsArr.length()) {
+                val itemObj = itemsArr.optJSONObject(i)
+                    ?: return SnapshotValidationResult.Invalid(
+                        reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                        detail = "Restore journal item entry is not an object."
+                    )
+
+                val itemId = readExactLong(itemObj, "id")
+                if (itemId == null || itemId <= 0L || !seenItemIds.add(itemId)) {
+                    return SnapshotValidationResult.Invalid(
+                        reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                        detail = "Restore journal has missing, non-positive, or duplicate item ID."
+                    )
+                }
+
+                val itemOrder = readExactInt(itemObj, "sortOrder")
+                if (itemOrder == null || itemOrder < 0) {
+                    return SnapshotValidationResult.Invalid(
+                        reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                        detail = "Restore journal item has missing or invalid sortOrder."
+                    )
+                }
+
+                when (readString(itemObj, "type")) {
+                    WorkspaceItemType.APP -> {
+                        val comp = readString(itemObj, "componentKey")?.trim().orEmpty()
+                        if (!isValidComponentKey(comp) || !seenComponents.add(comp)) {
+                            return SnapshotValidationResult.Invalid(
+                                reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                                detail = "Restore journal has invalid or duplicate app componentKey."
+                            )
+                        }
+                        items += WorkspaceItemModel.AppItem(
+                            id = itemId,
+                            pageId = pageId,
+                            sortOrder = itemOrder,
+                            componentKey = comp
+                        )
+                    }
+
+                    WorkspaceItemType.FOLDER -> {
+                        val folderName = readString(itemObj, "name")?.trim().orEmpty()
+                        if (folderName.isEmpty() || folderName.length > 64) {
+                            return SnapshotValidationResult.Invalid(
+                                reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                                detail = "Restore journal folder has missing or invalid name."
+                            )
+                        }
+                        val appsArr = itemObj.optJSONArray("apps")
+                            ?: return SnapshotValidationResult.Invalid(
+                                reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                                detail = "Restore journal folder is missing apps array."
+                            )
+                        if (appsArr.length() > WorkspaceRepository.MAX_APPS_PER_FOLDER) {
+                            return SnapshotValidationResult.Invalid(
+                                reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                                detail = "Restore journal folder exceeds maximum app count."
+                            )
+                        }
+                        val members = mutableListOf<String>()
+                        for (a in 0 until appsArr.length()) {
+                            val key = (appsArr.opt(a) as? String)?.trim().orEmpty()
+                            if (!isValidComponentKey(key) || !seenComponents.add(key)) {
+                                return SnapshotValidationResult.Invalid(
+                                    reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                                    detail = "Restore journal folder has invalid or duplicate componentKey."
+                                )
+                            }
+                            members += key
+                        }
+                        items += WorkspaceItemModel.FolderItem(
+                            id = itemId,
+                            pageId = pageId,
+                            sortOrder = itemOrder,
+                            name = folderName,
+                            appComponentKeys = members
+                        )
+                    }
+
+                    WorkspaceItemType.WIDGET -> {
+                        val provider = readString(itemObj, "providerComponent")?.trim().orEmpty()
+                        if (!isValidComponentKey(provider)) {
+                            return SnapshotValidationResult.Invalid(
+                                reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                                detail = "Restore journal widget has invalid providerComponent."
+                            )
+                        }
+                        val appWidgetId = readExactInt(itemObj, "appWidgetId")
+                            ?: return SnapshotValidationResult.Invalid(
+                                reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                                detail = "Restore journal widget is missing appWidgetId."
+                            )
+                        val label = readString(itemObj, "label")
+                            ?: return SnapshotValidationResult.Invalid(
+                                reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                                detail = "Restore journal widget is missing label."
+                            )
+                        if (label.length > 64) {
+                            return SnapshotValidationResult.Invalid(
+                                reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                                detail = "Restore journal widget label exceeds max length."
+                            )
+                        }
+                        val colSpan = readExactInt(itemObj, "colSpan")
+                        val rowSpan = readExactInt(itemObj, "rowSpan")
+                        if (colSpan == null || rowSpan == null || colSpan !in 1..5 || rowSpan !in 1..5) {
+                            return SnapshotValidationResult.Invalid(
+                                reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                                detail = "Restore journal widget span is missing or out of range."
+                            )
+                        }
+                        val needsRebind = readBoolean(itemObj, "needsRebind")
+                            ?: return SnapshotValidationResult.Invalid(
+                                reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                                detail = "Restore journal widget is missing needsRebind flag."
+                            )
+                        if (appWidgetId < 0 || (!needsRebind && appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID)) {
+                            return SnapshotValidationResult.Invalid(
+                                reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                                detail = "Restore journal widget has inconsistent appWidgetId and needsRebind state."
+                            )
+                        }
+                        items += WorkspaceItemModel.WidgetItem(
+                            id = itemId,
+                            pageId = pageId,
+                            sortOrder = itemOrder,
+                            appWidgetId = appWidgetId,
+                            providerComponent = provider,
+                            label = label,
+                            colSpan = colSpan,
+                            rowSpan = rowSpan,
+                            needsRebind = needsRebind
+                        )
+                    }
+
+                    else -> return SnapshotValidationResult.Invalid(
+                        reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                        detail = "Restore journal contains unknown or missing workspace item type."
+                    )
+                }
+            }
+
+            pages += HomePageModel(
+                id = pageId,
+                title = title,
+                sortOrder = sortOrder,
+                items = items
+            )
+        }
+
+        return SnapshotValidationResult.Valid(WorkspaceSnapshot(pages = pages, isLoaded = true))
+    }
+
+    private fun parseStrictJournalPreferences(
+        rawJson: String,
+        snapshot: WorkspaceSnapshot
+    ): PreferencesValidationResult {
+        if (rawJson.isBlank() || rawJson.toByteArray(Charsets.UTF_8).size > MAX_BACKUP_SIZE_BYTES) {
+            return PreferencesValidationResult.Invalid(
+                reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                detail = "Restore journal preferences payload is empty or oversized."
+            )
+        }
+
+        val obj = try {
+            JSONObject(rawJson)
+        } catch (_: Exception) {
+            return PreferencesValidationResult.Invalid(
+                reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                detail = "Restore journal preferences JSON is malformed."
+            )
+        }
+
+        if (obj.has("journalSchemaVersion")) {
+            if (obj.isNull("journalSchemaVersion")) {
+                return PreferencesValidationResult.Invalid(
+                    reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                    detail = "Restore journal preferences schema version is null."
+                )
+            }
+            val version = readExactInt(obj, "journalSchemaVersion")
+                ?: return PreferencesValidationResult.Invalid(
+                    reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                    detail = "Restore journal preferences schema version has invalid type."
+                )
+            if (version != JOURNAL_SCHEMA_VERSION) {
+                return PreferencesValidationResult.Invalid(
+                    reason = RecoveryFailureReason.UNSUPPORTED_JOURNAL_VERSION,
+                    detail = "Unsupported restore journal preferences schema version: $version."
+                )
+            }
+        }
+
+        val prefs = parsePreferences(
+            obj = obj,
+            allowInternalFields = true,
+            requireStrictJournalFields = true
+        ) ?: return PreferencesValidationResult.Invalid(
+            reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+            detail = "Restore journal preferences failed strict field validation."
+        )
+
+        if (prefs.activeHomePageId < -1L) {
+            return PreferencesValidationResult.Invalid(
+                reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                detail = "Restore journal activeHomePageId is invalid."
+            )
+        }
+        if (prefs.activeHomePageId > 0L && snapshot.pages.none { it.id == prefs.activeHomePageId }) {
+            return PreferencesValidationResult.Invalid(
+                reason = RecoveryFailureReason.CORRUPTED_JOURNAL,
+                detail = "Restore journal activeHomePageId references a non-existent page."
+            )
+        }
+
+        return PreferencesValidationResult.Valid(prefs)
     }
 
     internal fun encodeExactSnapshot(snapshot: WorkspaceSnapshot): String {
@@ -620,78 +1240,16 @@ object LauncherBackupManager {
             )
         }
         return JSONObject().apply {
+            put("journalSchemaVersion", JOURNAL_SCHEMA_VERSION)
             put("pages", pagesArray)
         }.toString()
     }
 
     internal fun decodeExactSnapshot(rawJson: String): WorkspaceSnapshot? {
-        return runCatching {
-            val root = JSONObject(rawJson)
-            val pagesArr = root.getJSONArray("pages")
-            val pages = mutableListOf<HomePageModel>()
-            for (p in 0 until pagesArr.length()) {
-                val pageObj = pagesArr.getJSONObject(p)
-                val pageId = pageObj.optLong("id", 0L)
-                val title = pageObj.optString("title", "Home")
-                val sortOrder = pageObj.optInt("sortOrder", p)
-                val itemsArr = pageObj.getJSONArray("items")
-                val items = mutableListOf<WorkspaceItemModel>()
-                for (i in 0 until itemsArr.length()) {
-                    val itemObj = itemsArr.getJSONObject(i)
-                    val itemId = itemObj.optLong("id", 0L)
-                    val itemOrder = itemObj.optInt("sortOrder", i)
-                    when (itemObj.optString("type", "")) {
-                        WorkspaceItemType.APP -> {
-                            items += WorkspaceItemModel.AppItem(
-                                id = itemId,
-                                pageId = pageId,
-                                sortOrder = itemOrder,
-                                componentKey = itemObj.getString("componentKey")
-                            )
-                        }
-
-                        WorkspaceItemType.FOLDER -> {
-                            val appsArr = itemObj.getJSONArray("apps")
-                            val members = mutableListOf<String>()
-                            for (a in 0 until appsArr.length()) {
-                                members += appsArr.getString(a)
-                            }
-                            items += WorkspaceItemModel.FolderItem(
-                                id = itemId,
-                                pageId = pageId,
-                                sortOrder = itemOrder,
-                                name = itemObj.optString("name", "Folder"),
-                                appComponentKeys = members
-                            )
-                        }
-
-                        WorkspaceItemType.WIDGET -> {
-                            items += WorkspaceItemModel.WidgetItem(
-                                id = itemId,
-                                pageId = pageId,
-                                sortOrder = itemOrder,
-                                appWidgetId = itemObj.optInt(
-                                    "appWidgetId",
-                                    AppWidgetManager.INVALID_APPWIDGET_ID
-                                ),
-                                providerComponent = itemObj.getString("providerComponent"),
-                                label = itemObj.optString("label", ""),
-                                colSpan = itemObj.optInt("colSpan", 4).coerceIn(1, 5),
-                                rowSpan = itemObj.optInt("rowSpan", 2).coerceIn(1, 5),
-                                needsRebind = itemObj.optBoolean("needsRebind", false)
-                            )
-                        }
-                    }
-                }
-                pages += HomePageModel(
-                    id = pageId,
-                    title = title,
-                    sortOrder = sortOrder,
-                    items = items
-                )
-            }
-            WorkspaceSnapshot(pages = pages, isLoaded = true)
-        }.getOrNull()
+        return when (val res = parseStrictJournalSnapshot(rawJson)) {
+            is SnapshotValidationResult.Valid -> res.snapshot
+            is SnapshotValidationResult.Invalid -> null
+        }
     }
 
     private fun encodePreferences(
@@ -699,6 +1257,9 @@ object LauncherBackupManager {
         includeInternalFields: Boolean
     ): JSONObject {
         return JSONObject().apply {
+            if (includeInternalFields) {
+                put("journalSchemaVersion", JOURNAL_SCHEMA_VERSION)
+            }
             put("themeMode", preferences.themeMode.name)
             put("accentPalette", preferences.accentPalette.name)
             put("useDynamicColor", preferences.useDynamicColor)
@@ -729,65 +1290,106 @@ object LauncherBackupManager {
 
     private fun parsePreferences(
         obj: JSONObject,
-        allowInternalFields: Boolean
+        allowInternalFields: Boolean,
+        requireStrictJournalFields: Boolean
     ): LauncherPreferences? {
-        val themeMode = parseEnum<ThemeMode>(obj.optString("themeMode", "")) ?: return null
-        val accentPalette = parseEnum<AccentPalette>(obj.optString("accentPalette", "")) ?: return null
-        val drawerLayout = parseEnum<DrawerLayoutMode>(obj.optString("drawerLayout", "")) ?: return null
-        val iconSize = parseEnum<IconSizeOption>(obj.optString("iconSize", "")) ?: return null
-        val animationLevel = parseEnum<AnimationLevel>(obj.optString("animationLevel", "")) ?: return null
-        val swipeDownAction = parseEnum<SwipeDownAction>(obj.optString("swipeDownAction", "")) ?: return null
+        val themeMode = parseEnum<ThemeMode>(readString(obj, "themeMode").orEmpty()) ?: return null
+        val accentPalette = parseEnum<AccentPalette>(readString(obj, "accentPalette").orEmpty()) ?: return null
+        val drawerLayout = parseEnum<DrawerLayoutMode>(readString(obj, "drawerLayout").orEmpty()) ?: return null
+        val iconSize = parseEnum<IconSizeOption>(readString(obj, "iconSize").orEmpty()) ?: return null
+        val animationLevel = parseEnum<AnimationLevel>(readString(obj, "animationLevel").orEmpty()) ?: return null
+        val swipeDownAction = parseEnum<SwipeDownAction>(readString(obj, "swipeDownAction").orEmpty()) ?: return null
 
-        val homeColumns = obj.optInt("homeColumns", -1)
-        val drawerColumns = obj.optInt("drawerColumns", -1)
+        val homeColumns = readExactInt(obj, "homeColumns") ?: return null
+        val drawerColumns = readExactInt(obj, "drawerColumns") ?: return null
         if (homeColumns !in 3..5 || drawerColumns !in 3..5) return null
 
-        val dockArray = obj.optJSONArray("dockComponents") ?: JSONArray()
+        val dockArray = if (obj.has("dockComponents") && !obj.isNull("dockComponents")) {
+            obj.optJSONArray("dockComponents") ?: return null
+        } else if (requireStrictJournalFields) {
+            return null
+        } else {
+            JSONArray()
+        }
         if (dockArray.length() > LauncherUiState.MAX_DOCK_APPS) return null
         val dockComponents = mutableListOf<String>()
         for (i in 0 until dockArray.length()) {
-            val comp = dockArray.optString(i, "").trim()
+            val comp = (dockArray.opt(i) as? String)?.trim().orEmpty()
             if (!isValidComponentKey(comp)) return null
             dockComponents += comp
         }
 
-        val hiddenArray = obj.optJSONArray("hiddenPackages") ?: JSONArray()
+        val hiddenArray = if (obj.has("hiddenPackages") && !obj.isNull("hiddenPackages")) {
+            obj.optJSONArray("hiddenPackages") ?: return null
+        } else if (requireStrictJournalFields) {
+            return null
+        } else {
+            JSONArray()
+        }
         if (hiddenArray.length() > 500) return null
         val hiddenPackages = LinkedHashSet<String>()
         for (i in 0 until hiddenArray.length()) {
-            val pkg = hiddenArray.optString(i, "").trim()
+            val pkg = (hiddenArray.opt(i) as? String)?.trim().orEmpty()
             if (!PACKAGE_NAME_REGEX.matches(pkg)) return null
             hiddenPackages += pkg
         }
 
-        val rawPack = if (obj.isNull("selectedIconPackPackage")) {
+        val rawPack = if (!obj.has("selectedIconPackPackage") || obj.isNull("selectedIconPackPackage")) {
             null
         } else {
-            obj.optString("selectedIconPackPackage", "").trim().takeIf { it.isNotEmpty() }
+            val str = readString(obj, "selectedIconPackPackage") ?: return null
+            str.trim().takeIf { it.isNotEmpty() }
         }
         if (rawPack != null && !PACKAGE_NAME_REGEX.matches(rawPack)) return null
 
+        val useDynamicColor = readBooleanWithDefault(obj, "useDynamicColor", false) ?: return null
+        val showIconLabels = readBooleanWithDefault(obj, "showIconLabels", true) ?: return null
+        val showClock = readBooleanWithDefault(obj, "showClock", true) ?: return null
+        val showDate = readBooleanWithDefault(obj, "showDate", true) ?: return null
+        val use24HourClock = readBooleanWithDefault(obj, "use24HourClock", true) ?: return null
+        val showSystemWallpaper = readBooleanWithDefault(obj, "showSystemWallpaper", false) ?: return null
+        val monochromeIcons = readBooleanWithDefault(obj, "monochromeIcons", false) ?: return null
+        val autoFocusSearch = readBooleanWithDefault(obj, "autoFocusSearch", false) ?: return null
+        val notificationDotsEnabled = readBooleanWithDefault(obj, "notificationDotsEnabled", false) ?: return null
+
         val homePinned = if (allowInternalFields) {
-            val arr = obj.optJSONArray("homePinnedComponents")
-            val list = mutableListOf<String>()
-            if (arr != null) {
+            if (obj.has("homePinnedComponents") && !obj.isNull("homePinnedComponents")) {
+                val arr = obj.optJSONArray("homePinnedComponents") ?: return null
+                if (arr.length() > LauncherUiState.MAX_HOME_PINNED_APPS) return null
+                val list = mutableListOf<String>()
                 for (i in 0 until arr.length()) {
-                    val key = arr.optString(i, "").trim()
-                    if (key.isNotEmpty()) list += key
+                    val key = (arr.opt(i) as? String)?.trim().orEmpty()
+                    if (!isValidComponentKey(key)) return null
+                    list += key
                 }
+                list.distinct()
+            } else if (requireStrictJournalFields) {
+                return null
+            } else {
+                emptyList()
             }
-            list.distinct()
         } else {
             emptyList()
         }
 
         val hasInitializedDefaults = if (allowInternalFields) {
-            obj.optBoolean("hasInitializedDefaults", false)
+            if (requireStrictJournalFields) {
+                readBoolean(obj, "hasInitializedDefaults") ?: return null
+            } else {
+                readBooleanWithDefault(obj, "hasInitializedDefaults", false) ?: return null
+            }
         } else {
             true
         }
+
         val activeHomePageId = if (allowInternalFields) {
-            obj.optLong("activeHomePageId", -1L)
+            if (requireStrictJournalFields) {
+                readExactLong(obj, "activeHomePageId") ?: return null
+            } else if (obj.has("activeHomePageId") && !obj.isNull("activeHomePageId")) {
+                readExactLong(obj, "activeHomePageId") ?: return null
+            } else {
+                -1L
+            }
         } else {
             -1L
         }
@@ -795,28 +1397,132 @@ object LauncherBackupManager {
         return LauncherPreferences(
             themeMode = themeMode,
             accentPalette = accentPalette,
-            useDynamicColor = obj.optBoolean("useDynamicColor", false),
+            useDynamicColor = useDynamicColor,
             homeColumns = homeColumns,
             drawerColumns = drawerColumns,
             drawerLayout = drawerLayout,
             iconSize = iconSize,
-            showIconLabels = obj.optBoolean("showIconLabels", true),
-            showClock = obj.optBoolean("showClock", true),
-            showDate = obj.optBoolean("showDate", true),
-            use24HourClock = obj.optBoolean("use24HourClock", true),
-            showSystemWallpaper = obj.optBoolean("showSystemWallpaper", false),
-            monochromeIcons = obj.optBoolean("monochromeIcons", false),
+            showIconLabels = showIconLabels,
+            showClock = showClock,
+            showDate = showDate,
+            use24HourClock = use24HourClock,
+            showSystemWallpaper = showSystemWallpaper,
+            monochromeIcons = monochromeIcons,
             animationLevel = animationLevel,
-            autoFocusSearch = obj.optBoolean("autoFocusSearch", false),
+            autoFocusSearch = autoFocusSearch,
             swipeDownAction = swipeDownAction,
             homePinnedComponents = homePinned,
             dockComponents = dockComponents.distinct(),
             hiddenPackages = hiddenPackages,
             hasInitializedDefaults = hasInitializedDefaults,
             selectedIconPackPackage = rawPack,
-            notificationDotsEnabled = obj.optBoolean("notificationDotsEnabled", false),
+            notificationDotsEnabled = notificationDotsEnabled,
             activeHomePageId = activeHomePageId
         )
+    }
+
+    private fun preferencesEquivalent(
+        actual: LauncherPreferences,
+        expected: LauncherPreferences
+    ): Boolean {
+        val normalizedExpected = expected.copy(
+            homeColumns = expected.homeColumns.coerceIn(3, 5),
+            drawerColumns = expected.drawerColumns.coerceIn(3, 5),
+            homePinnedComponents = expected.homePinnedComponents
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(LauncherUiState.MAX_HOME_PINNED_APPS),
+            dockComponents = expected.dockComponents
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(LauncherUiState.MAX_DOCK_APPS),
+            hiddenPackages = expected.hiddenPackages.filter { it.isNotBlank() }.toSet(),
+            selectedIconPackPackage = expected.selectedIconPackPackage?.trim()?.takeIf { it.isNotEmpty() }
+        )
+        return actual == normalizedExpected
+    }
+
+    private fun snapshotsEquivalent(
+        actual: WorkspaceSnapshot,
+        expected: WorkspaceSnapshot
+    ): Boolean {
+        if (actual.pages.size != expected.pages.size) return false
+        for (p in expected.pages.indices) {
+            val expPage = expected.pages[p]
+            val actPage = actual.pages[p]
+            if (expPage.id > 0L && actPage.id != expPage.id) return false
+            if (actPage.title != expPage.title) return false
+            if (actPage.items.size != expPage.items.size) return false
+            for (i in expPage.items.indices) {
+                val expItem = expPage.items[i]
+                val actItem = actPage.items[i]
+                if (expItem.id > 0L && actItem.id != expItem.id) return false
+                val matches = when {
+                    expItem is WorkspaceItemModel.AppItem && actItem is WorkspaceItemModel.AppItem ->
+                        actItem.componentKey == expItem.componentKey
+
+                    expItem is WorkspaceItemModel.FolderItem && actItem is WorkspaceItemModel.FolderItem ->
+                        actItem.name == expItem.name && actItem.appComponentKeys == expItem.appComponentKeys
+
+                    expItem is WorkspaceItemModel.WidgetItem && actItem is WorkspaceItemModel.WidgetItem ->
+                        actItem.appWidgetId == expItem.appWidgetId &&
+                            actItem.providerComponent == expItem.providerComponent &&
+                            actItem.label == expItem.label &&
+                            actItem.colSpan == expItem.colSpan.coerceIn(1, 5) &&
+                            actItem.rowSpan == expItem.rowSpan.coerceIn(1, 5) &&
+                            actItem.needsRebind == (
+                                expItem.needsRebind ||
+                                    expItem.appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID
+                                )
+
+                    else -> false
+                }
+                if (!matches) return false
+            }
+        }
+        return true
+    }
+
+    private fun readString(obj: JSONObject, key: String): String? {
+        if (!obj.has(key) || obj.isNull(key)) return null
+        return obj.opt(key) as? String
+    }
+
+    private fun readBoolean(obj: JSONObject, key: String): Boolean? {
+        if (!obj.has(key) || obj.isNull(key)) return null
+        return obj.opt(key) as? Boolean
+    }
+
+    private fun readBooleanWithDefault(obj: JSONObject, key: String, defaultValue: Boolean): Boolean? {
+        if (!obj.has(key) || obj.isNull(key)) return defaultValue
+        return obj.opt(key) as? Boolean
+    }
+
+    private fun readExactInt(obj: JSONObject, key: String): Int? {
+        if (!obj.has(key) || obj.isNull(key)) return null
+        val value = obj.opt(key) ?: return null
+        return when (value) {
+            is Int -> value
+            is Long -> if (value in Int.MIN_VALUE..Int.MAX_VALUE) value.toInt() else null
+            else -> null
+        }
+    }
+
+    private fun readExactLong(obj: JSONObject, key: String): Long? {
+        if (!obj.has(key) || obj.isNull(key)) return null
+        val value = obj.opt(key) ?: return null
+        return when (value) {
+            is Int -> value.toLong()
+            is Long -> value
+            else -> null
+        }
+    }
+
+    private fun safeDiagnostic(stage: String, error: Throwable): String {
+        val typeName = error::class.java.simpleName.ifBlank { "Error" }
+        return "$stage: $typeName"
     }
 
     private inline fun <reified T : Enum<T>> parseEnum(raw: String): T? {
