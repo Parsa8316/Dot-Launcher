@@ -27,9 +27,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
@@ -56,6 +59,7 @@ import com.example.viewmodel.LauncherViewModel
 import com.example.widgets.WidgetHostBridge
 import com.example.widgets.WidgetProviderOption
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun LauncherRoot(
     viewModel: LauncherViewModel,
@@ -172,7 +176,11 @@ fun LauncherRoot(
         resolveEffectiveAnimationMs(context, uiState.preferences.animationLevel, baseMs = 165)
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .semantics { testTagsAsResourceId = true }
+    ) {
         AnimatedContent(
             targetState = uiState.currentScreen,
             transitionSpec = {

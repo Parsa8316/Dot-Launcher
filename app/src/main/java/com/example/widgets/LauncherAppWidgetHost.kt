@@ -12,7 +12,6 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.compose.runtime.Immutable
-import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.ceil
 
@@ -194,7 +193,19 @@ interface WidgetHostBridge {
     fun startConfigureActivity(activity: Activity, appWidgetId: Int, requestCode: Int): Boolean
 }
 
-class LauncherAppWidgetHostView(context: Context) : AppWidgetHostView(context)
+class LauncherAppWidgetHostView(context: Context) : AppWidgetHostView(context) {
+    private var lastAppliedWidthDp: Int = -1
+    private var lastAppliedHeightDp: Int = -1
+
+    internal fun needsSizeUpdate(widthDp: Int, heightDp: Int): Boolean {
+        return lastAppliedWidthDp != widthDp || lastAppliedHeightDp != heightDp
+    }
+
+    internal fun recordAppliedSize(widthDp: Int, heightDp: Int) {
+        lastAppliedWidthDp = widthDp
+        lastAppliedHeightDp = heightDp
+    }
+}
 
 class LauncherAppWidgetHost(
     context: Context,
@@ -383,10 +394,20 @@ class AndroidWidgetHostBridge(
             return cells.coerceIn(minSpan, maxSpan)
         }
 
-        fun updateHostViewSize(hostView: AppWidgetHostView, widthDp: Int, heightDp: Int) {
+        /**
+         * Dispatches [AppWidgetHostView.updateAppWidgetSize] only when dimensions actually changed
+         * on [LauncherAppWidgetHostView], preventing redundant Binder IPCs during Compose
+         * recompositions (e.g., minute clock ticks or sibling layout updates).
+         *
+         * @return `true` if a size update IPC was dispatched, `false` if skipped as unchanged.
+         */
+        fun updateHostViewSize(hostView: AppWidgetHostView, widthDp: Int, heightDp: Int): Boolean {
             val safeW = widthDp.coerceAtLeast(60)
             val safeH = heightDp.coerceAtLeast(60)
-            runCatching {
+            if (hostView is LauncherAppWidgetHostView && !hostView.needsSizeUpdate(safeW, safeH)) {
+                return false
+            }
+            val succeeded = runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     hostView.updateAppWidgetSize(
                         Bundle.EMPTY,
@@ -396,7 +417,11 @@ class AndroidWidgetHostBridge(
                     @Suppress("DEPRECATION")
                     hostView.updateAppWidgetSize(Bundle.EMPTY, safeW, safeH, safeW, safeH)
                 }
+            }.isSuccess
+            if (succeeded && hostView is LauncherAppWidgetHostView) {
+                hostView.recordAppliedSize(safeW, safeH)
             }
+            return succeeded
         }
     }
 }
@@ -408,8 +433,9 @@ class AndroidWidgetHostBridge(
 class WidgetFlowController(
     private val hostBridge: WidgetHostBridge
 ) {
-    private val completedWidgetIds: MutableSet<Int> = Collections.synchronizedSet(mutableSetOf())
-    private val cleanedUpWidgetIds: MutableSet<Int> = Collections.synchronizedSet(mutableSetOf())
+    private val stateLock = Any()
+    private val completedWidgetIds = LinkedHashSet<Int>()
+    private val cleanedUpWidgetIds = LinkedHashSet<Int>()
 
     fun beginAddOrRebindWidget(
         providerComponent: String,
@@ -428,6 +454,12 @@ class WidgetFlowController(
         val widgetId = hostBridge.allocateAppWidgetId()
         if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID || widgetId <= 0) {
             return WidgetBindStartResult.Failed("Unable to allocate AppWidget ID")
+        }
+
+        // Clear any historical bookkeeping if the OS AppWidgetHost recycled a previously deleted ID.
+        synchronized(stateLock) {
+            completedWidgetIds.remove(widgetId)
+            cleanedUpWidgetIds.remove(widgetId)
         }
 
         val request = PendingWidgetBindRequest(
@@ -470,10 +502,13 @@ class WidgetFlowController(
         request: PendingWidgetBindRequest,
         granted: Boolean
     ): WidgetBindStartResult {
-        if (completedWidgetIds.contains(request.appWidgetId)) {
+        val (alreadyCompleted, alreadyCleaned) = synchronized(stateLock) {
+            (request.appWidgetId in completedWidgetIds) to (request.appWidgetId in cleanedUpWidgetIds)
+        }
+        if (alreadyCompleted) {
             return WidgetBindStartResult.AlreadyCompleted
         }
-        if (cleanedUpWidgetIds.contains(request.appWidgetId)) {
+        if (alreadyCleaned) {
             return WidgetBindStartResult.Failed("Widget bind request already aborted")
         }
         if (!granted) {
@@ -506,10 +541,13 @@ class WidgetFlowController(
         request: PendingWidgetBindRequest,
         configuredOk: Boolean
     ): WidgetBindStartResult {
-        if (completedWidgetIds.contains(request.appWidgetId)) {
+        val (alreadyCompleted, alreadyCleaned) = synchronized(stateLock) {
+            (request.appWidgetId in completedWidgetIds) to (request.appWidgetId in cleanedUpWidgetIds)
+        }
+        if (alreadyCompleted) {
             return WidgetBindStartResult.AlreadyCompleted
         }
-        if (cleanedUpWidgetIds.contains(request.appWidgetId)) {
+        if (alreadyCleaned) {
             return WidgetBindStartResult.Failed("Widget configure request already aborted")
         }
         if (!configuredOk) {
@@ -525,7 +563,8 @@ class WidgetFlowController(
      */
     fun abortPendingRequest(request: PendingWidgetBindRequest?) {
         if (request == null) return
-        if (completedWidgetIds.contains(request.appWidgetId)) return
+        val completed = synchronized(stateLock) { request.appWidgetId in completedWidgetIds }
+        if (completed) return
         cleanupWidgetIdOnce(request.appWidgetId)
     }
 
@@ -535,23 +574,38 @@ class WidgetFlowController(
      */
     fun cleanupOrphanedWidgetId(appWidgetId: Int) {
         if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID || appWidgetId <= 0) return
-        if (completedWidgetIds.contains(appWidgetId)) return
+        val completed = synchronized(stateLock) { appWidgetId in completedWidgetIds }
+        if (completed) return
         cleanupWidgetIdOnce(appWidgetId)
     }
 
     fun deleteWidgetIds(ids: Collection<Int>) {
         ids.forEach { id ->
             if (id != AppWidgetManager.INVALID_APPWIDGET_ID && id > 0) {
-                completedWidgetIds.remove(id)
+                synchronized(stateLock) {
+                    completedWidgetIds.remove(id)
+                    cleanedUpWidgetIds.remove(id)
+                }
                 hostBridge.deleteAppWidgetId(id)
             }
         }
     }
 
-    internal fun isCompleted(appWidgetId: Int): Boolean = completedWidgetIds.contains(appWidgetId)
+    internal fun isCompleted(appWidgetId: Int): Boolean = synchronized(stateLock) {
+        appWidgetId in completedWidgetIds
+    }
 
     private fun markCompleted(request: PendingWidgetBindRequest): WidgetBindStartResult {
-        return if (completedWidgetIds.add(request.appWidgetId)) {
+        val added = synchronized(stateLock) {
+            if (request.appWidgetId in completedWidgetIds) {
+                false
+            } else {
+                completedWidgetIds.add(request.appWidgetId)
+                trimSetIfNeeded(completedWidgetIds)
+                true
+            }
+        }
+        return if (added) {
             WidgetBindStartResult.BoundReadyToPersist(request)
         } else {
             WidgetBindStartResult.AlreadyCompleted
@@ -560,9 +614,28 @@ class WidgetFlowController(
 
     private fun cleanupWidgetIdOnce(appWidgetId: Int) {
         if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID && appWidgetId > 0) {
-            if (cleanedUpWidgetIds.add(appWidgetId)) {
+            val shouldDelete = synchronized(stateLock) {
+                if (cleanedUpWidgetIds.add(appWidgetId)) {
+                    trimSetIfNeeded(cleanedUpWidgetIds)
+                    true
+                } else {
+                    false
+                }
+            }
+            if (shouldDelete) {
                 hostBridge.deleteAppWidgetId(appWidgetId)
             }
         }
+    }
+
+    private fun trimSetIfNeeded(set: LinkedHashSet<Int>) {
+        while (set.size > MAX_TRACKED_WIDGET_IDS) {
+            val oldest = set.iterator().next()
+            set.remove(oldest)
+        }
+    }
+
+    companion object {
+        private const val MAX_TRACKED_WIDGET_IDS = 128
     }
 }

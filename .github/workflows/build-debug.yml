@@ -70,6 +70,29 @@ jobs:
             gradle clean :app:testDebugUnitTest --stacktrace
           fi
 
+      - name: Verify Unit & Robolectric Test Execution (Zero Skipped)
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          python3 - <<'PY'
+          import glob, sys, xml.etree.ElementTree as ET
+          files = sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml"))
+          if not files:
+              print("ERROR: No JUnit XML test result files found in app/build/test-results/testDebugUnitTest/")
+              sys.exit(1)
+          total = failures = errors = skipped = 0
+          for f in files:
+              root = ET.parse(f).getroot()
+              t = int(root.attrib.get("tests", 0))
+              fl = int(root.attrib.get("failures", 0))
+              er = int(root.attrib.get("errors", 0))
+              sk = int(root.attrib.get("skipped", 0))
+              total += t; failures += fl; errors += er; skipped += sk
+          print(f"JUnit summary: suites={len(files)} tests={total} failures={failures} errors={errors} skipped={skipped}")
+          if total == 0 or failures > 0 or errors > 0 or skipped > 0:
+              print("ERROR: Required test verification failed (zero executed or non-zero failures/errors/skipped).")
+              sys.exit(1)
+          PY
+
       - name: Run Android Lint
         working-directory: ${{ steps.locate.outputs.project_dir }}
         run: |
@@ -118,21 +141,77 @@ jobs:
       - name: Verify Benchmark Profileable Manifest & Baseline Profile Packaging
         working-directory: ${{ steps.locate.outputs.project_dir }}
         run: |
-          BENCH_MANIFEST="app/build/intermediates/merged_manifests/benchmark/processBenchmarkManifest/AndroidManifest.xml"
-          RELEASE_MANIFEST="app/build/intermediates/merged_manifests/release/processReleaseManifest/AndroidManifest.xml"
-          DEBUG_MANIFEST="app/build/intermediates/merged_manifests/debug/processDebugManifest/AndroidManifest.xml"
+          set -euo pipefail
+          resolve_manifest() {
+            for candidate in "$@"; do
+              if [ -f "$candidate" ]; then
+                echo "$candidate"
+                return 0
+              fi
+            done
+            echo "ERROR: None of the expected merged manifest paths exist: $*" >&2
+            return 1
+          }
 
-          grep -q 'profileable' "$BENCH_MANIFEST" && grep -q 'android:shell="true"' "$BENCH_MANIFEST"
+          BENCH_MANIFEST=$(resolve_manifest \
+            "app/build/intermediates/merged_manifests/benchmark/processBenchmarkManifest/AndroidManifest.xml" \
+            "app/build/intermediates/merged_manifest/benchmark/processBenchmarkMainManifest/AndroidManifest.xml")
+          RELEASE_MANIFEST=$(resolve_manifest \
+            "app/build/intermediates/merged_manifests/release/processReleaseManifest/AndroidManifest.xml" \
+            "app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml")
+          DEBUG_MANIFEST=$(resolve_manifest \
+            "app/build/intermediates/merged_manifests/debug/processDebugManifest/AndroidManifest.xml" \
+            "app/build/intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml")
+          BENCH_TEST_MANIFEST=$(resolve_manifest \
+            "benchmark/build/intermediates/packaged_manifests/benchmark/processBenchmarkManifest/AndroidManifest.xml" \
+            "benchmark/build/intermediates/merged_manifests/benchmark/processBenchmarkManifest/AndroidManifest.xml" \
+            "benchmark/build/intermediates/merged_manifest/benchmark/processBenchmarkMainManifest/AndroidManifest.xml")
+
+          echo "Verified manifest files exist:"
+          echo "  benchmark:      $BENCH_MANIFEST"
+          echo "  release:        $RELEASE_MANIFEST"
+          echo "  debug:          $DEBUG_MANIFEST"
+          echo "  benchmark-test: $BENCH_TEST_MANIFEST"
+
+          # Benchmark target manifest must be profileable and non-debuggable
+          grep -q 'profileable' "$BENCH_MANIFEST"
+          grep -q 'android:shell="true"' "$BENCH_MANIFEST"
+          ! grep -q 'android:debuggable="true"' "$BENCH_MANIFEST"
+
+          # Release and Debug manifests must NOT declare profileable; Release must NOT set stateNotNeeded
           ! grep -q 'profileable' "$RELEASE_MANIFEST"
           ! grep -q 'profileable' "$DEBUG_MANIFEST"
           ! grep -q 'android:stateNotNeeded="true"' "$RELEASE_MANIFEST"
 
-          if [ -f "app/src/main/baseline-prof.txt" ]; then
-            unzip -l dist/DotLauncher-release-unsigned.apk | grep -q "assets/dexopt/baseline.prof"
-            echo "Verified generated Baseline Profile is bundled in Release APK."
+          # Benchmark test APK manifest must declare queries for com.dotlauncher.app
+          grep -q 'com.dotlauncher.app' "$BENCH_TEST_MANIFEST"
+
+          # Inspect Release APK ART profile packaging explicitly (distinguish transitive vs custom app profile)
+          if unzip -l dist/DotLauncher-release-unsigned.apk | grep -q "assets/dexopt/baseline.prof"; then
+            echo "Release APK contains assets/dexopt/baseline.prof:"
+            unzip -l dist/DotLauncher-release-unsigned.apk | grep "assets/dexopt/"
           else
-            echo "Note: app/src/main/baseline-prof.txt is not committed yet (physical device generation pending); androidx.profileinstaller wiring is verified."
+            echo "ERROR: Expected assets/dexopt/baseline.prof (from androidx.profileinstaller / Jetpack profiles) in Release APK." >&2
+            exit 1
           fi
+
+          if [ -f "app/src/main/baseline-prof.txt" ]; then
+            echo "Custom app Baseline Profile (app/src/main/baseline-prof.txt) is present and packaged."
+          else
+            echo "Note: Custom app/src/main/baseline-prof.txt is NOT committed yet (physical device generation pending); Release APK currently packages transitive Jetpack ART profiles only."
+          fi
+
+      - name: Upload Test & Lint Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: DotLauncher-test-and-lint-reports
+          path: |
+            ${{ steps.locate.outputs.project_dir }}/app/build/test-results/testDebugUnitTest/
+            ${{ steps.locate.outputs.project_dir }}/app/build/reports/lint-results-debug.html
+            ${{ steps.locate.outputs.project_dir }}/app/build/reports/lint-results-debug.xml
+          retention-days: 14
+          if-no-files-found: warn
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4

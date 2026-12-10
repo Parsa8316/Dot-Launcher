@@ -5,21 +5,21 @@ import androidx.benchmark.macro.FrameTimingMetric
 import androidx.benchmark.macro.StartupMode
 import androidx.benchmark.macro.junit4.MacrobenchmarkRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.uiautomator.By
-import androidx.test.uiautomator.Direction
-import androidx.test.uiautomator.Until
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
  * Macrobenchmarks measuring frame timing and jank across core Dot Launcher interactions:
- * 1. Opening and scrolling the App Drawer (grid/list + fast scroll)
- * 2. Navigating Settings and scrolling through preference cards
- * 3. Home workspace paging & customization sheet entry
+ * 1. Opening App Drawer via trigger button, flinging down/up, and returning Home
+ * 2. Opening App Drawer via vertical swipe-up gesture on `home_gesture_surface` and returning Home
+ * 3. Opening Settings from Home, flinging through preference cards, and returning Home
+ *
+ * All interactions use locale-independent Compose `testTagsAsResourceId` selectors and fail fast
+ * if any target element or screen transition postcondition is not satisfied.
  *
  * Run on a connected physical device:
- * `./gradlew :benchmark:connectedBenchmarkAndroidTest`
+ * `./gradlew :benchmark:connectedBenchmarkAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.dotlauncher.benchmark.LauncherInteractionBenchmark`
  */
 @RunWith(AndroidJUnit4::class)
 class LauncherInteractionBenchmark {
@@ -30,62 +30,56 @@ class LauncherInteractionBenchmark {
     @Test
     fun openAndScrollAppDrawer() {
         benchmarkRule.measureRepeated(
-            packageName = StartupBenchmark.TARGET_PACKAGE,
+            packageName = BenchmarkUiHelpers.TARGET_PACKAGE,
             metrics = listOf(FrameTimingMetric()),
             iterations = 5,
             startupMode = StartupMode.WARM,
-            compilationMode = CompilationMode.Partial()
-        ) {
-            startActivityAndWait()
-            val drawerButton = device.wait(Until.findObject(By.res("open_drawer_button")), 3_000L)
-                ?: device.findObject(By.descContains("drawer"))
-            drawerButton?.click()
-            device.waitForIdle()
-
-            val drawerList = device.wait(Until.findObject(By.scrollable(true)), 3_000L)
-            if (drawerList != null) {
-                drawerList.setGestureMargin(device.displayWidth / 6)
-                drawerList.fling(Direction.DOWN)
-                device.waitForIdle()
-                drawerList.fling(Direction.UP)
-                device.waitForIdle()
+            compilationMode = CompilationMode.Partial(),
+            setupBlock = {
+                startActivityAndWait()
+                BenchmarkUiHelpers.requireHomeScreenReady(device)
             }
-            device.pressBack()
-            device.waitForIdle()
+        ) {
+            val drawerContainer = BenchmarkUiHelpers.openDrawerViaButtonAndVerify(device)
+            BenchmarkUiHelpers.flingDownAndUp(device, drawerContainer)
+            BenchmarkUiHelpers.pressBackAndVerifyHome(device)
         }
     }
 
     @Test
-    fun homePageAndSettingsNavigation() {
+    fun swipeUpGestureToAppDrawer() {
         benchmarkRule.measureRepeated(
-            packageName = StartupBenchmark.TARGET_PACKAGE,
+            packageName = BenchmarkUiHelpers.TARGET_PACKAGE,
             metrics = listOf(FrameTimingMetric()),
             iterations = 5,
             startupMode = StartupMode.WARM,
-            compilationMode = CompilationMode.Partial()
+            compilationMode = CompilationMode.Partial(),
+            setupBlock = {
+                startActivityAndWait()
+                BenchmarkUiHelpers.requireHomeScreenReady(device)
+            }
         ) {
-            startActivityAndWait()
-            device.waitForIdle()
+            BenchmarkUiHelpers.openDrawerViaSwipeUpAndVerify(device)
+            BenchmarkUiHelpers.pressBackAndVerifyHome(device)
+        }
+    }
 
-            // Exercise horizontal Home workspace swipe if multiple pages exist
-            val width = device.displayWidth
-            val height = device.displayHeight
-            device.swipe((width * 0.85f).toInt(), height / 2, (width * 0.15f).toInt(), height / 2, 16)
-            device.waitForIdle()
-            device.swipe((width * 0.15f).toInt(), height / 2, (width * 0.85f).toInt(), height / 2, 16)
-            device.waitForIdle()
-
-            // Open Settings and scroll smoothly
-            val settingsButton = device.wait(Until.findObject(By.res("home_settings_button")), 2_000L)
-                ?: device.findObject(By.descContains("settings"))
-            settingsButton?.click()
-            device.waitForIdle()
-
-            val settingsScroll = device.wait(Until.findObject(By.scrollable(true)), 2_000L)
-            settingsScroll?.fling(Direction.DOWN)
-            device.waitForIdle()
-            device.pressBack()
-            device.waitForIdle()
+    @Test
+    fun navigateAndScrollSettings() {
+        benchmarkRule.measureRepeated(
+            packageName = BenchmarkUiHelpers.TARGET_PACKAGE,
+            metrics = listOf(FrameTimingMetric()),
+            iterations = 5,
+            startupMode = StartupMode.WARM,
+            compilationMode = CompilationMode.Partial(),
+            setupBlock = {
+                startActivityAndWait()
+                BenchmarkUiHelpers.requireHomeScreenReady(device)
+            }
+        ) {
+            val settingsList = BenchmarkUiHelpers.openSettingsAndVerify(device)
+            BenchmarkUiHelpers.flingDownAndUp(device, settingsList)
+            BenchmarkUiHelpers.pressBackAndVerifyHome(device)
         }
     }
 }

@@ -59,6 +59,7 @@ import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 class LauncherViewModel(
     private val appRepository: AppRepository,
@@ -2019,14 +2020,45 @@ class LauncherViewModel(
             }
         }
 
+        private class CachedClockFormatters(
+            val localeTag: String,
+            val timeZoneId: String,
+            locale: Locale,
+            timeZone: TimeZone
+        ) {
+            val hour24 = SimpleDateFormat("HH", locale).apply { this.timeZone = timeZone }
+            val hour12 = SimpleDateFormat("hh", locale).apply { this.timeZone = timeZone }
+            val minute = SimpleDateFormat("mm", locale).apply { this.timeZone = timeZone }
+            val amPm = SimpleDateFormat("a", locale).apply { this.timeZone = timeZone }
+            val dayOfWeek = SimpleDateFormat("EEE", locale).apply { this.timeZone = timeZone }
+            val datePart = SimpleDateFormat("dd MMM", locale).apply { this.timeZone = timeZone }
+        }
+
+        private val clockFormatters = ThreadLocal<CachedClockFormatters>()
+
         fun buildClockState(now: Date): ClockState {
             val locale = Locale.getDefault()
-            val hour24 = SimpleDateFormat("HH", locale).format(now)
-            val hour12 = SimpleDateFormat("hh", locale).format(now)
-            val minute = SimpleDateFormat("mm", locale).format(now)
-            val amPm = SimpleDateFormat("a", locale).format(now).uppercase(locale)
-            val dayOfWeek = SimpleDateFormat("EEE", locale).format(now).uppercase(locale)
-            val datePart = SimpleDateFormat("dd MMM", locale).format(now).uppercase(locale)
+            val timeZone = TimeZone.getDefault()
+            val localeTag = locale.toLanguageTag()
+            val timeZoneId = timeZone.id
+            val cached = clockFormatters.get()
+            val formatters = if (
+                cached != null &&
+                cached.localeTag == localeTag &&
+                cached.timeZoneId == timeZoneId
+            ) {
+                cached
+            } else {
+                CachedClockFormatters(localeTag, timeZoneId, locale, timeZone).also {
+                    clockFormatters.set(it)
+                }
+            }
+            val hour24 = formatters.hour24.format(now)
+            val hour12 = formatters.hour12.format(now)
+            val minute = formatters.minute.format(now)
+            val amPm = formatters.amPm.format(now).uppercase(locale)
+            val dayOfWeek = formatters.dayOfWeek.format(now).uppercase(locale)
+            val datePart = formatters.datePart.format(now).uppercase(locale)
             return ClockState(
                 hour24 = hour24,
                 hour12 = hour12,

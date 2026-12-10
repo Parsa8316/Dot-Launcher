@@ -29,9 +29,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -43,6 +46,7 @@ import com.example.data.backup.StartupRecoveryState
  * Prevents destructive workspace/preference interactions while preserving the recovery journal
  * and exposing a safe, idempotent retry path.
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun StartupRecoveryOverlay(
     recoveryState: StartupRecoveryState,
@@ -55,6 +59,7 @@ fun StartupRecoveryOverlay(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .semantics { testTagsAsResourceId = true }
             .background(MaterialTheme.colorScheme.background)
             .safeDrawingPadding()
             .padding(24.dp),

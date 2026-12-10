@@ -18,6 +18,8 @@ This document separates **implemented optimizations**, **honest feature power/me
 - **Single active icon pack parsing (`IconPackManager`):** Only the active pack's `appfilter.xml` is parsed and kept in memory; drawables decode lazily on demand through `AppIconCache`.
 - **Isolated StateFlows (`LauncherViewModel`):** Workspace snapshots, telemetry, icon packs, startup recovery state, and notification dot counts are exposed on separate `StateFlow`s to limit recomposition scope.
 - **Pure AMOLED `#000000` default dark surface & restrained animations:** Short transitions honoring both `AnimationLevel` and `ANIMATOR_DURATION_SCALE`, with zero infinite animations or real-time blur shaders.
+- **Hot-path IPC & allocation guards:** `LauncherAppWidgetHostView` / `AndroidWidgetHostBridge.updateHostViewSize()` skips redundant `updateAppWidgetSize` Binder IPCs when widget dimensions have not changed across recompositions, and `LauncherViewModel.buildClockState()` reuses locale- and timezone-keyed `SimpleDateFormat` instances across minute ticks.
+- **Deterministic UIAutomator benchmarkability (`testTagsAsResourceId = true`):** `LauncherRoot` and `StartupRecoveryOverlay` expose Compose `testTag`s as Android resource IDs, allowing `:benchmark` to target locale-independent IDs (`home_screen`, `home_gesture_surface`, `open_drawer_button`, `home_settings_button`, `app_drawer_screen`, `drawer_search_input`, `drawer_apps_grid`/`drawer_apps_list`, `settings_screen`, `settings_list`) with fail-fast assertions.
 - **ART Profile & Macrobenchmark readiness (`androidx.profileinstaller` + `benchmark`-only `profileable`):** `:app` ships `androidx.profileinstaller:1.4.1`, a non-debuggable `benchmark` build type, and `app/src/benchmark/AndroidManifest.xml` with `<profileable android:shell="true" tools:targetApi="q" />`. Production `release` and `debug` manifests intentionally omit `<profileable>`.
 
 ---
@@ -47,6 +49,9 @@ The following checks run in CI (`build-and-test` job) and locally without a phys
   - `HomeGesturePointerUiTest`: Real Compose `performTouchInput` verification of empty-space Swipe Up/Down/Double-Tap, zero double-tap firing on app tiles/folders/widgets, scrollable Home grid vertical scrolling without false swipe triggers, Dock & widget isolation, and Edit Mode gesture suppression.
   - `DockHardeningAndTransferTest`: `Notification settings` Intent dispatch & honest EN/FA labels, Dock capacity `6 -> 3 -> 6` preservation & move-to-Home, DataStore-failure zero-loss protection, Room-failure marker retention + retry, simulated process death before Room cleanup & before marker clear, uninstall pruning, legacy no-Room compatibility, `StartupRecoveryState.Failed` gating, and v2 + v1 backup restore marker clearing.
   - `DockOverflowComposeUiTest`: `GestureActionPickerContent` honest Notification settings copy and `HomeScreen` + `DockOverflowDialog` interaction in Persian RTL at `1.5x` font scale.
+  - `HardeningRegressionTest`: Concurrent icon cache stress/budget/failure recovery/trim, backup deduplication & repeated interrupted-recovery retry idempotency, recycled AppWidget ID safety & bounded tracking sets, `updateHostViewSize` IPC deduplication, page-delete widget cleanup, Back navigation unwinding, cross-restart Room+DataStore persistence, icon pack uninstall fallback, clock formatter cache invalidation, and `NotificationDotStore` disable/revocation cleanup.
+  - `BenchmarkContractAndWidgetUiTest`: Verifies `SemanticsProperties.TestTagsAsResourceId == true` on `LauncherRoot` and `StartupRecoveryOverlay`, exercises every resource ID targeted by `:benchmark`, verifies uninstalled-provider widget fallback UI, and validates RTL multi-page indicator navigation.
+- **CI Enforcement:** `build-and-test` parses JUnit XML (`TEST-*.xml`) to reject zero-executed or skipped tests, enforces fail-closed existence checks on all merged manifests before grepping, inspects `assets/dexopt/baseline.prof` inside the unsigned Release APK, and uploads JUnit XML + Lint reports.
 
 Automated JVM tests, Android Lint, and APK compilation validate software correctness, schema migrations, concurrency safety, manifest separation, and benchmark harness compilation; they do **not** measure physical GPU frame times, real memory PSS, real OS process death, real widget IPC latency, or battery drain.
 
@@ -54,32 +59,45 @@ Automated JVM tests, Android Lint, and APK compilation validate software correct
 
 ## 4. Macrobenchmark & Baseline Profile Workflow (Physical Device Required)
 
-### Current Baseline Profile Status
-- **Custom app `app/src/main/baseline-prof.txt`:** **Not yet generated** (intentionally not fabricated without real device profiling). Release APKs currently only package transitive ART profiles bundled by Jetpack libraries (`Compose`, `Room`, `Core`, `ProfileInstaller`).
-- **Build & Manifest Status:** Verified via `./gradlew :app:assembleBenchmark :benchmark:assembleBenchmark`:
-  - `app` `benchmark` merged manifest includes `<profileable android:shell="true" />` and omits `android:debuggable="true"`.
-  - `app` `release` and `debug` merged manifests omit `<profileable>`.
-  - `benchmark` manifest declares `<queries><package android:name="com.dotlauncher.app" /></queries>`.
+### Distinction Between Verification Stages
 
-### Commands to Run on Physical Android Hardware (API 29+ for Macrobenchmark; API 33+ or rooted/userdebug for Baseline Profile)
+| Stage | Current Status | Notes |
+|---|---|---|
+| **Benchmark compilation** (`:app:assembleBenchmark`, `:benchmark:assembleBenchmark`) | Verified in CI & locally | Compiles non-debuggable R8 target APK + self-instrumenting benchmark APK and verifies merged manifests. |
+| **Benchmark execution** (`:benchmark:connectedBenchmarkAndroidTest`) | **Not run in CI** (requires physical Android device) | Must be executed via ADB on target hardware (e.g., CMF Phone 1 / Android 15 / Nothing OS 3.5). |
+| **Custom app Baseline Profile generation** (`BaselineProfileGenerator` → `app/src/main/baseline-prof.txt`) | **Not yet generated** | Intentionally not fabricated without real device execution. Requires API 33+ physical device (or API 28+ rooted/userdebug device). |
+| **Baseline Profile packaging in Release APK** (`assets/dexopt/baseline.prof`) | **Transitive Jetpack profiles only** | `app/src/main/baseline-prof.txt` does not exist yet; Release APKs currently bundle transitive ART profiles from Jetpack Compose / Room / Core / ProfileInstaller. |
+
+### Fail-Fast Benchmark Design (`:benchmark`)
+- All benchmark classes (`StartupBenchmark`, `LauncherInteractionBenchmark`, `BaselineProfileGenerator`) use `BenchmarkUiHelpers` with locale-independent `By.res(...)` selectors targeting Compose `testTagsAsResourceId = true` tags — zero nullable `?.click()` skips and zero English-only `By.descContains(...)` selectors.
+- Every iteration verifies screen transition postconditions (`home_screen`, `app_drawer_screen` + `drawer_search_input`, `settings_screen` + `settings_list`, and return to `home_screen`), throwing `AssertionError` immediately if a target is missing or startup recovery is blocking.
+- Scroll flings apply a 20% horizontal gesture margin to stay clear of Android 15 system edge-back gesture zones.
+
+### Commands to Run on Target Device (CMF Phone 1 / Android 15 / Nothing OS 3.5)
 
 ```bash
+# 0. Verify ADB device connection & unlock screen
+adb devices
+
 # 1. Run Cold & Warm Startup Macrobenchmarks
 ./gradlew :benchmark:connectedBenchmarkAndroidTest \
   -Pandroid.testInstrumentationRunnerArguments.class=com.dotlauncher.benchmark.StartupBenchmark
 
-# 2. Run Home / Drawer / Settings Frame Timing Macrobenchmarks
+# 2. Run Home / Swipe-Up Gesture / App Drawer / Settings Frame Timing Macrobenchmarks
 ./gradlew :benchmark:connectedBenchmarkAndroidTest \
   -Pandroid.testInstrumentationRunnerArguments.class=com.dotlauncher.benchmark.LauncherInteractionBenchmark
 
-# 3. Generate a real Baseline Profile on a compatible device
+# 3. Generate a real Baseline Profile (API 33+ or rooted/userdebug device)
 ./gradlew :benchmark:connectedBenchmarkAndroidTest \
   -Pandroid.testInstrumentationRunnerArguments.class=com.dotlauncher.benchmark.BaselineProfileGenerator
 
 # 4. Copy the generated baseline-prof.txt from benchmark outputs into:
 #    app/src/main/baseline-prof.txt
-#    Then rebuild :app:assembleRelease and verify assets/dexopt/baseline.prof updates.
+#    Then rebuild :app:assembleRelease and verify assets/dexopt/baseline.prof updates:
+unzip -l app/build/outputs/apk/release/app-release-unsigned.apk | grep assets/dexopt/
 ```
+
+> **Note for retail Android 15 devices (Nothing OS 3.5):** Macrobenchmark (`StartupBenchmark` and `LauncherInteractionBenchmark`) works on non-rooted retail Android 15 devices because `:app` `benchmark` declares `<profileable android:shell="true" />`. `BaselineProfileGenerator` uses `CompilationMode`/ART profile dumping supported on API 33+ devices; if OEM restrictions on a locked retail build block `cmd package dump-profiles`, generate `app/src/main/baseline-prof.txt` on an API 34/35 Android Emulator or rooted/userdebug device, commit it, and verify startup gains on the CMF Phone 1 with `StartupBenchmark`.
 
 ---
 

@@ -13,8 +13,11 @@ import org.junit.runner.RunWith
  * Macrobenchmarks measuring Cold and Warm startup latency for Dot Launcher
  * (`com.dotlauncher.app`) on physical devices.
  *
+ * Each iteration asserts that the Home screen (`home_screen` and `open_drawer_button`)
+ * actually rendered so startup failures or blocked recovery gates cannot pass silently.
+ *
  * Run on a connected physical device:
- * `./gradlew :benchmark:connectedBenchmarkAndroidTest`
+ * `./gradlew :benchmark:connectedBenchmarkAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.dotlauncher.benchmark.StartupBenchmark`
  */
 @RunWith(AndroidJUnit4::class)
 class StartupBenchmark {
@@ -53,10 +56,11 @@ class StartupBenchmark {
         ) {
             pressHome()
             startActivityAndWait()
+            BenchmarkUiHelpers.requireHomeScreenReady(device)
         }
     }
 
     companion object {
-        const val TARGET_PACKAGE = "com.dotlauncher.app"
+        const val TARGET_PACKAGE = BenchmarkUiHelpers.TARGET_PACKAGE
     }
 }
