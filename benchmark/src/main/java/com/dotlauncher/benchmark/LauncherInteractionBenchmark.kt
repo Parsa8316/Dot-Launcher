@@ -11,12 +11,13 @@ import org.junit.runner.RunWith
 
 /**
  * Macrobenchmarks measuring frame timing and jank across core Dot Launcher interactions:
- * 1. Opening App Drawer via trigger button, flinging down/up, and returning Home
+ * 1. Opening App Drawer via trigger button, verifying real down/up scrolling, and returning Home
  * 2. Opening App Drawer via vertical swipe-up gesture on `home_gesture_surface` and returning Home
- * 3. Opening Settings from Home, flinging through preference cards, and returning Home
+ * 3. Horizontal Home workspace paging across >= 2 pages with verified forward & reverse transitions
+ * 4. Opening Settings from Home, verifying real down/up scrolling, and returning Home
  *
  * All interactions use locale-independent Compose `testTagsAsResourceId` selectors and fail fast
- * if any target element or screen transition postcondition is not satisfied.
+ * if any target element, page transition, or scroll postcondition is not satisfied.
  *
  * Run on a connected physical device:
  * `./gradlew :benchmark:connectedBenchmarkAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.dotlauncher.benchmark.LauncherInteractionBenchmark`
@@ -40,8 +41,12 @@ class LauncherInteractionBenchmark {
                 BenchmarkUiHelpers.requireHomeScreenReady(device)
             }
         ) {
-            val drawerContainer = BenchmarkUiHelpers.openDrawerViaButtonAndVerify(device)
-            BenchmarkUiHelpers.flingDownAndUp(device, drawerContainer)
+            BenchmarkUiHelpers.openDrawerViaButtonAndVerify(device)
+            BenchmarkUiHelpers.flingDownAndUpAndVerifyScroll(
+                device = device,
+                containerResIds = BenchmarkUiHelpers.DRAWER_SCROLLABLE_RES_IDS,
+                description = "App Drawer scrollable apps container"
+            )
             BenchmarkUiHelpers.pressBackAndVerifyHome(device)
         }
     }
@@ -65,6 +70,24 @@ class LauncherInteractionBenchmark {
     }
 
     @Test
+    fun horizontalHomePageSwipe() {
+        benchmarkRule.measureRepeated(
+            packageName = BenchmarkUiHelpers.TARGET_PACKAGE,
+            metrics = listOf(FrameTimingMetric()),
+            iterations = 5,
+            startupMode = StartupMode.WARM,
+            compilationMode = CompilationMode.Partial(),
+            setupBlock = {
+                startActivityAndWait()
+                // Deterministically ensure >= 2 Home pages and reset to Page 0 outside measurement
+                BenchmarkUiHelpers.ensureAtLeastTwoHomePagesAndResetToFirstPage(device)
+            }
+        ) {
+            BenchmarkUiHelpers.swipeHorizontalHomePagesAndVerify(device)
+        }
+    }
+
+    @Test
     fun navigateAndScrollSettings() {
         benchmarkRule.measureRepeated(
             packageName = BenchmarkUiHelpers.TARGET_PACKAGE,
@@ -77,8 +100,12 @@ class LauncherInteractionBenchmark {
                 BenchmarkUiHelpers.requireHomeScreenReady(device)
             }
         ) {
-            val settingsList = BenchmarkUiHelpers.openSettingsAndVerify(device)
-            BenchmarkUiHelpers.flingDownAndUp(device, settingsList)
+            BenchmarkUiHelpers.openSettingsAndVerify(device)
+            BenchmarkUiHelpers.flingDownAndUpAndVerifyScroll(
+                device = device,
+                containerResIds = BenchmarkUiHelpers.SETTINGS_SCROLLABLE_RES_IDS,
+                description = "Settings LazyColumn"
+            )
             BenchmarkUiHelpers.pressBackAndVerifyHome(device)
         }
     }

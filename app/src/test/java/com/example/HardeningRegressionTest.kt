@@ -40,12 +40,14 @@ import com.example.model.ThemeMode
 import com.example.notifications.NotificationDotStore
 import com.example.viewmodel.LauncherViewModel
 import com.example.widgets.AndroidWidgetHostBridge
+import com.example.widgets.LauncherAppWidgetHost
 import com.example.widgets.LauncherAppWidgetHostView
 import com.example.widgets.WidgetBindStartResult
 import com.example.widgets.WidgetFlowController
 import com.example.widgets.WidgetHostBridge
 import com.example.widgets.WidgetProviderOption
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
@@ -60,21 +62,28 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
 import java.io.IOException
+import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -202,6 +211,96 @@ class HardeningRegressionTest {
                 repo.trimIconCache(0f)
                 assertEquals(0, repo.cachedIconCount())
                 assertEquals(0L, repo.iconCacheBytes())
+            } finally {
+                repo.release()
+            }
+        }
+
+    @Test
+    fun iconCache_clearDuringInFlightDecode_blocksStaleRepopulationAndServesFreshRequest() =
+        runBlocking {
+            val oldDecodeStarted = CountDownLatch(1)
+            val allowOldDecodeFinish = CountDownLatch(1)
+            val freshDecodeStarted = CountDownLatch(1)
+            val allowFreshDecodeFinish = CountDownLatch(1)
+            val decodeInvocations = AtomicInteger(0)
+
+            val staleEntry = newBitmapEntry(32, 32)
+            val freshEntry = newBitmapEntry(64, 64)
+            assertNotSame(staleEntry.bitmap, freshEntry.bitmap)
+
+            val cache = AppIconCache(maxBytes = 512L * 1024L)
+            val repo = AndroidAppRepository(
+                context = context,
+                iconCache = cache,
+                iconDecoder = {
+                    when (decodeInvocations.incrementAndGet()) {
+                        1 -> {
+                            oldDecodeStarted.countDown()
+                            assertTrue(allowOldDecodeFinish.await(5, TimeUnit.SECONDS))
+                            staleEntry
+                        }
+
+                        else -> {
+                            freshDecodeStarted.countDown()
+                            assertTrue(allowFreshDecodeFinish.await(5, TimeUnit.SECONDS))
+                            freshEntry
+                        }
+                    }
+                }
+            )
+            try {
+                val app = AppInfo("com.race.app", ".Main", "RaceApp", "raceapp", 'R', iconRevision = 0)
+
+                // 1-2. Start icon decode and pause it deterministically before cache insertion
+                val preClearCaller1 = async(Dispatchers.Default) { repo.loadAppIcon(app) }
+                assertTrue(oldDecodeStarted.await(5, TimeUnit.SECONDS))
+                assertEquals(0L, cache.getGeneration())
+                assertEquals(1, decodeInvocations.get())
+
+                // Attach a second concurrent caller waiting on the same pre-clear in-flight decode
+                val preClearCaller2 = async(start = CoroutineStart.UNDISPATCHED) { repo.loadAppIcon(app) }
+                assertTrue(preClearCaller2.isActive)
+                assertEquals(1, repo.inFlightLoadCount())
+
+                // 3. Clear cache and advance its generation while decode #1 is paused
+                repo.clearIconCache()
+                assertEquals(1L, cache.getGeneration())
+                assertEquals(0, repo.cachedIconCount())
+                assertEquals(0L, repo.iconCacheBytes())
+                assertEquals(0, repo.inFlightLoadCount())
+
+                // 4. Resume the old decode and await both pre-clear callers
+                allowOldDecodeFinish.countDown()
+                val preClearResults = awaitAll(preClearCaller1, preClearCaller2)
+
+                // 5. Verify neither caller received stale bitmap AND stale result did NOT repopulate cache
+                preClearResults.forEach { result ->
+                    assertNull("Pre-clear caller must not receive stale bitmap after cache clear", result)
+                }
+                assertNull(
+                    "Stale pre-clear decode must never repopulate cache after generation advance",
+                    repo.getCachedIcon(app.componentKey)
+                )
+                assertEquals(0, repo.cachedIconCount())
+                assertEquals(0L, repo.iconCacheBytes())
+
+                // 6. Verify subsequent concurrent fresh requests execute a new decode and succeed cleanly
+                val freshCaller1 = async(Dispatchers.Default) { repo.loadAppIcon(app) }
+                assertTrue(freshDecodeStarted.await(5, TimeUnit.SECONDS))
+                val freshCaller2 = async(start = CoroutineStart.UNDISPATCHED) { repo.loadAppIcon(app) }
+                assertTrue(freshCaller2.isActive)
+                assertEquals(2, decodeInvocations.get())
+
+                allowFreshDecodeFinish.countDown()
+                val freshResults = awaitAll(freshCaller1, freshCaller2)
+                freshResults.forEach { result ->
+                    assertSame("Fresh concurrent callers must receive fresh bitmap", freshEntry.bitmap, result)
+                }
+                assertSame(freshEntry.bitmap, repo.getCachedIcon(app.componentKey))
+                assertEquals(1, repo.cachedIconCount())
+                assertEquals(freshEntry.sizeBytes.toLong(), repo.iconCacheBytes())
+                assertEquals(0, repo.inFlightLoadCount())
             } finally {
                 repo.release()
             }
@@ -424,12 +523,94 @@ class HardeningRegressionTest {
     }
 
     @Test
-    fun androidWidgetHostBridge_startAndStopListening_areIdempotent() {
-        val bridge = AndroidWidgetHostBridge(context)
+    fun androidWidgetHostBridge_startAndStopListening_enforceCallCountsStateTransitionsAndFailureRollback() {
+        val countingHost = CountingLauncherAppWidgetHost(context)
+        val bridge = AndroidWidgetHostBridge(context, countingHost)
+
+        // Initial state: not listening; premature stopListening() must be a no-op
+        assertFalse(bridge.isListening)
+        assertEquals(0, countingHost.startCalls.get())
+        assertEquals(0, countingHost.stopCalls.get())
+        bridge.stopListening()
+        assertFalse(bridge.isListening)
+        assertEquals(0, countingHost.stopCalls.get())
+
+        // Repeated startListening() must invoke underlying host exactly once
         bridge.startListening()
         bridge.startListening()
+        assertTrue(bridge.isListening)
+        assertEquals(1, countingHost.startCalls.get())
+        assertEquals(0, countingHost.stopCalls.get())
+
+        // Repeated stopListening() must invoke underlying host exactly once
         bridge.stopListening()
         bridge.stopListening()
+        assertFalse(bridge.isListening)
+        assertEquals(1, countingHost.startCalls.get())
+        assertEquals(1, countingHost.stopCalls.get())
+
+        // Second start/stop cycle transitions cleanly
+        bridge.startListening()
+        assertTrue(bridge.isListening)
+        assertEquals(2, countingHost.startCalls.get())
+        bridge.stopListening()
+        assertFalse(bridge.isListening)
+        assertEquals(2, countingHost.stopCalls.get())
+
+        // Failure in host.startListening() must roll back listening state so retry succeeds
+        countingHost.failNextStart.set(true)
+        bridge.startListening()
+        assertFalse("Failed startListening must roll back isListening to false", bridge.isListening)
+        assertEquals(3, countingHost.startCalls.get())
+
+        bridge.startListening()
+        assertTrue("Retry after failed startListening must succeed", bridge.isListening)
+        assertEquals(4, countingHost.startCalls.get())
+        bridge.stopListening()
+        assertFalse(bridge.isListening)
+        assertEquals(3, countingHost.stopCalls.get())
+    }
+
+    @Test
+    fun mainActivity_lifecycleStartStopRestart_drivesWidgetHostBridgeIdempotently() {
+        val countingHost = CountingLauncherAppWidgetHost(context)
+        val bridge = AndroidWidgetHostBridge(context, countingHost)
+        val previousProvider = MainActivity.testWidgetHostBridgeProvider
+        MainActivity.testWidgetHostBridgeProvider = { bridge }
+        val controller = Robolectric.buildActivity(MainActivity::class.java)
+        try {
+            controller.create().start()
+            assertTrue(bridge.isListening)
+            assertEquals(1, countingHost.startCalls.get())
+            assertEquals(0, countingHost.stopCalls.get())
+
+            // Resume, attach window, and pause must not cause duplicate startListening or premature stopListening
+            controller.resume().visible().pause()
+            assertTrue(bridge.isListening)
+            assertEquals(1, countingHost.startCalls.get())
+            assertEquals(0, countingHost.stopCalls.get())
+
+            // onStop() detaches widget host listening exactly once
+            controller.stop()
+            assertFalse(bridge.isListening)
+            assertEquals(1, countingHost.startCalls.get())
+            assertEquals(1, countingHost.stopCalls.get())
+
+            // Returning to foreground (onRestart -> onStart) re-attaches cleanly
+            controller.restart().resume()
+            assertTrue(bridge.isListening)
+            assertEquals(2, countingHost.startCalls.get())
+            assertEquals(1, countingHost.stopCalls.get())
+
+            // Final teardown stops listening cleanly without double-stop
+            controller.pause().stop().destroy()
+            assertFalse(bridge.isListening)
+            assertEquals(2, countingHost.startCalls.get())
+            assertEquals(2, countingHost.stopCalls.get())
+        } finally {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            MainActivity.testWidgetHostBridgeProvider = previousProvider
+        }
     }
 
     @Test
@@ -633,24 +814,57 @@ class HardeningRegressionTest {
         val originalLocale = Locale.getDefault()
         val originalTz = TimeZone.getDefault()
         try {
-            // Fixed epoch: 2026-05-12T10:30:00Z
+            // Fixed epoch: 2026-05-12T10:30:00Z (Tuesday, 12 May 2026, 10:30 AM UTC)
             val fixedInstant = Date(1778581800000L)
+            val utc = TimeZone.getTimeZone("UTC")
+            val tehran = TimeZone.getTimeZone("Asia/Tehran")
+            val persianLocale = Locale.forLanguageTag("fa-IR")
 
+            // 1. Verify initial Locale (en-US) and TimeZone (UTC)
             Locale.setDefault(Locale.US)
-            TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
+            TimeZone.setDefault(utc)
             val utcUs = LauncherViewModel.buildClockState(fixedInstant)
             assertEquals("10", utcUs.hour24)
+            assertEquals("10", utcUs.hour12)
             assertEquals("30", utcUs.minute)
+            assertEquals("AM", utcUs.amPm)
+            assertEquals("TUE // 12 MAY", utcUs.dateLine)
 
             // Same locale/tz hits cache cleanly with identical output
             val utcUsRepeat = LauncherViewModel.buildClockState(fixedInstant)
             assertEquals(utcUs, utcUsRepeat)
 
-            // Switching TimeZone to Asia/Tehran (+03:30) must invalidate cached formatters
-            TimeZone.setDefault(TimeZone.getTimeZone("Asia/Tehran"))
+            // 2. Change Locale to fa-IR while KEEPING the same TimeZone (UTC)
+            Locale.setDefault(persianLocale)
+            val utcFa = LauncherViewModel.buildClockState(fixedInstant)
+            val expectedFaHour24 = SimpleDateFormat("HH", persianLocale).apply { timeZone = utc }.format(fixedInstant)
+            val expectedFaHour12 = SimpleDateFormat("hh", persianLocale).apply { timeZone = utc }.format(fixedInstant)
+            val expectedFaMinute = SimpleDateFormat("mm", persianLocale).apply { timeZone = utc }.format(fixedInstant)
+            val expectedFaAmPm = SimpleDateFormat("a", persianLocale).apply { timeZone = utc }.format(fixedInstant)
+                .uppercase(persianLocale)
+            val expectedFaDay = SimpleDateFormat("EEE", persianLocale).apply { timeZone = utc }.format(fixedInstant)
+                .uppercase(persianLocale)
+            val expectedFaDate = SimpleDateFormat("dd MMM", persianLocale).apply { timeZone = utc }.format(fixedInstant)
+                .uppercase(persianLocale)
+            val expectedFaDateLine = "$expectedFaDay // $expectedFaDate"
+
+            assertEquals(expectedFaHour24, utcFa.hour24)
+            assertEquals(expectedFaHour12, utcFa.hour12)
+            assertEquals(expectedFaMinute, utcFa.minute)
+            assertEquals(expectedFaAmPm, utcFa.amPm)
+            assertEquals(expectedFaDateLine, utcFa.dateLine)
+            assertNotEquals("Localized AM/PM must change when Locale switches en-US -> fa-IR", utcUs.amPm, utcFa.amPm)
+            assertNotEquals("Localized date line must change when Locale switches en-US -> fa-IR", utcUs.dateLine, utcFa.dateLine)
+
+            // 3. Switch back to Locale.US and change TimeZone to Asia/Tehran (+03:30)
+            Locale.setDefault(Locale.US)
+            TimeZone.setDefault(tehran)
             val tehranUs = LauncherViewModel.buildClockState(fixedInstant)
             assertEquals("14", tehranUs.hour24)
+            assertEquals("02", tehranUs.hour12)
             assertEquals("00", tehranUs.minute)
+            assertEquals("PM", tehranUs.amPm)
+            assertEquals("TUE // 12 MAY", tehranUs.dateLine)
         } finally {
             Locale.setDefault(originalLocale)
             TimeZone.setDefault(originalTz)
@@ -689,6 +903,25 @@ class HardeningRegressionTest {
         AppInfo("com.gamma", ".Main", "Gamma", "gamma", 'G'),
         AppInfo("com.camera", ".Main", "Camera", "camera", 'C')
     )
+
+    private class CountingLauncherAppWidgetHost(
+        context: Context
+    ) : LauncherAppWidgetHost(context) {
+        val startCalls = AtomicInteger(0)
+        val stopCalls = AtomicInteger(0)
+        val failNextStart = AtomicBoolean(false)
+
+        override fun startListening() {
+            startCalls.incrementAndGet()
+            if (failNextStart.compareAndSet(true, false)) {
+                throw SecurityException("Simulated AppWidgetHost startListening failure")
+            }
+        }
+
+        override fun stopListening() {
+            stopCalls.incrementAndGet()
+        }
+    }
 
     private class RecyclingWidgetHostBridge(
         private val recycledIds: ArrayDeque<Int>

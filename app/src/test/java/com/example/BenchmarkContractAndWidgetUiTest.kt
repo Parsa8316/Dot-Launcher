@@ -9,9 +9,13 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.SemanticsPropertiesAndroid
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -170,6 +174,39 @@ class BenchmarkContractAndWidgetUiTest {
         composeRule.onNodeWithTag("settings_back_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("home_screen").assertIsDisplayed()
+
+        // 5. Verify horizontalHomePageSwipe benchmark setup flow:
+        //    Home Customize -> Manage Pages -> Create Page 2 -> Page indicator & pager exposed
+        composeRule.onNodeWithTag("home_customize_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("customize_manage_pages_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("page_manager_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("page_create_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        // Dismiss Page Manager and confirm >= 2 page indicator dots with deterministic selection semantics
+        vm.dismissPageManager()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("home_workspace_pager").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_page_indicator").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_page_dot_0").assertIsDisplayed().assertIsSelected()
+        composeRule.onNodeWithTag("home_page_dot_1").assertIsDisplayed().assertIsNotSelected()
+        composeRule.onNodeWithTag("home_page_dot_0").assert(
+            SemanticsMatcher.expectValue(SemanticsProperties.Selected, true)
+        )
+
+        // Switching to Page 1 updates selection state cleanly and switching back restores Page 0
+        composeRule.onNodeWithTag("home_page_dot_1").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home_page_dot_1").assertIsSelected()
+        composeRule.onNodeWithTag("home_page_dot_0").assertIsNotSelected()
+
+        composeRule.onNodeWithTag("home_page_dot_0").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home_page_dot_0").assertIsSelected()
+        composeRule.onNodeWithTag("home_page_dot_1").assertIsNotSelected()
     }
 
     @Test

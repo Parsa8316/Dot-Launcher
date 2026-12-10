@@ -207,7 +207,7 @@ class LauncherAppWidgetHostView(context: Context) : AppWidgetHostView(context) {
     }
 }
 
-class LauncherAppWidgetHost(
+open class LauncherAppWidgetHost(
     context: Context,
     hostId: Int = APPWIDGET_HOST_ID
 ) : AppWidgetHost(context.applicationContext, hostId) {
@@ -236,17 +236,25 @@ class LauncherAppWidgetHost(
  * - `deleteAppWidgetId()` is called ONLY on explicit widget removal, page deletion,
  *   backup replacement, or aborted/denied/failed bind & configure sessions.
  */
-class AndroidWidgetHostBridge(
-    context: Context
+class AndroidWidgetHostBridge internal constructor(
+    context: Context,
+    private val host: LauncherAppWidgetHost
 ) : WidgetHostBridge {
+
+    constructor(context: Context) : this(
+        context = context,
+        host = LauncherAppWidgetHost(context.applicationContext)
+    )
 
     private val appContext = context.applicationContext
     private val appWidgetManager: AppWidgetManager? = runCatching {
         AppWidgetManager.getInstance(appContext)
     }.getOrNull()
     private val packageManager: PackageManager = appContext.packageManager
-    private val host: LauncherAppWidgetHost = LauncherAppWidgetHost(appContext)
     private val listening = AtomicBoolean(false)
+
+    internal val isListening: Boolean
+        get() = listening.get()
 
     override fun startListening() {
         if (listening.compareAndSet(false, true)) {

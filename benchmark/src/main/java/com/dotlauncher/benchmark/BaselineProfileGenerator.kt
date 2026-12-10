@@ -13,8 +13,8 @@ import org.junit.runner.RunWith
  * and Settings hot paths.
  *
  * Requires an API 33+ physical device (or API 28+ rooted/userdebug device or emulator).
- * Uses fail-fast resource-ID selectors and verified screen transition postconditions so
- * an incomplete run cannot silently emit a sparse profile.
+ * Uses fail-fast resource-ID selectors and verified screen transition & scroll postconditions
+ * so an incomplete run cannot silently emit a sparse profile.
  *
  * Run on an eligible device:
  * `./gradlew :benchmark:connectedBenchmarkAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.dotlauncher.benchmark.BaselineProfileGenerator`
@@ -39,14 +39,22 @@ class BaselineProfileGenerator {
             startActivityAndWait()
             BenchmarkUiHelpers.requireHomeScreenReady(device)
 
-            // Critical User Journey 1: Open App Drawer, scroll grid/list, return Home
-            val drawerContainer = BenchmarkUiHelpers.openDrawerViaButtonAndVerify(device)
-            BenchmarkUiHelpers.flingDownAndUp(device, drawerContainer)
+            // Critical User Journey 1: Open App Drawer, verify down/up scroll, return Home
+            BenchmarkUiHelpers.openDrawerViaButtonAndVerify(device)
+            BenchmarkUiHelpers.flingDownAndUpAndVerifyScroll(
+                device = device,
+                containerResIds = BenchmarkUiHelpers.DRAWER_SCROLLABLE_RES_IDS,
+                description = "App Drawer scrollable apps container"
+            )
             BenchmarkUiHelpers.pressBackAndVerifyHome(device)
 
-            // Critical User Journey 2: Open Settings, scroll preferences, return Home
-            val settingsList = BenchmarkUiHelpers.openSettingsAndVerify(device)
-            BenchmarkUiHelpers.flingDownAndUp(device, settingsList)
+            // Critical User Journey 2: Open Settings, verify down/up scroll, return Home
+            BenchmarkUiHelpers.openSettingsAndVerify(device)
+            BenchmarkUiHelpers.flingDownAndUpAndVerifyScroll(
+                device = device,
+                containerResIds = BenchmarkUiHelpers.SETTINGS_SCROLLABLE_RES_IDS,
+                description = "Settings LazyColumn"
+            )
             BenchmarkUiHelpers.pressBackAndVerifyHome(device)
         }
     }
