@@ -58,27 +58,29 @@ class ExampleRobolectricTest {
             mainActivityInfo.launchMode
         )
 
-        // Verify ultra-low-battery architecture: only our optional, permission-gated
-        // DotNotificationListenerService (and Room's unused non-exported library service) may exist
+        // Verify default sideloadable builds declare zero custom background/listener services
+        // (only Room's unused non-exported library service may be present).
         val declaredServices = packageInfo.services?.toList().orEmpty()
         val allowedServiceNames = setOf(
-            "com.example.notifications.DotNotificationListenerService",
             "androidx.room.MultiInstanceInvalidationService"
         )
         assertTrue(
-            "Unexpected background services declared: ${declaredServices.map { it.name }}",
+            "Unexpected background or listener services declared: ${declaredServices.map { it.name }}",
             declaredServices.all { it.name in allowedServiceNames }
         )
-        val notifService = declaredServices.firstOrNull {
-            it.name == "com.example.notifications.DotNotificationListenerService"
-        }
-        assertNotNull("DotNotificationListenerService must be declared", notifService)
-        assertEquals(
-            "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE",
-            notifService!!.permission
+        assertFalse(
+            "DotNotificationListenerService must NOT be declared in default sideloadable builds",
+            declaredServices.any { it.name.contains("DotNotificationListenerService") }
+        )
+        assertFalse(
+            "No service may require BIND_NOTIFICATION_LISTENER_SERVICE or BIND_ACCESSIBILITY_SERVICE",
+            declaredServices.any {
+                it.permission == "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" ||
+                    it.permission == "android.permission.BIND_ACCESSIBILITY_SERVICE"
+            }
         )
 
-        // Verify required launcher permissions & zero network/storage/post-notification permissions
+        // Verify required launcher permissions & zero sensitive/network/storage permissions
         val requestedPermissions = packageInfo.requestedPermissions?.toSet().orEmpty()
         assertTrue(
             "QUERY_ALL_PACKAGES is required for launcher app discovery on Android 11+",
@@ -93,7 +95,19 @@ class ExampleRobolectricTest {
             "android.permission.INTERNET" in requestedPermissions
         )
         assertFalse(
-            "POST_NOTIFICATIONS is not used by NotificationListenerService",
+            "ACCESS_NETWORK_STATE permission must remain stripped",
+            "android.permission.ACCESS_NETWORK_STATE" in requestedPermissions
+        )
+        assertFalse(
+            "Sensitive NotificationListener, SMS, and Accessibility permissions must not be requested",
+            "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" in requestedPermissions ||
+                "android.permission.READ_SMS" in requestedPermissions ||
+                "android.permission.RECEIVE_SMS" in requestedPermissions ||
+                "android.permission.SEND_SMS" in requestedPermissions ||
+                "android.permission.BIND_ACCESSIBILITY_SERVICE" in requestedPermissions
+        )
+        assertFalse(
+            "POST_NOTIFICATIONS is not requested by default builds",
             "android.permission.POST_NOTIFICATIONS" in requestedPermissions
         )
         assertFalse(

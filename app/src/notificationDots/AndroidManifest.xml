@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Optional source-set manifest overlay for a future official store distribution.
+    NOT merged into default Debug, Release, or Benchmark sideloadable builds.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <!-- Optional notification-dot listener (disabled by default; metadata-only, zero content storage) -->
+        <service
+            android:name=".notifications.DotNotificationListenerService"
+            android:exported="true"
+            android:label="@string/notification_listener_service_label"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+    </application>
+
+</manifest>

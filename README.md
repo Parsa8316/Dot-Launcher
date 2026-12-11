@@ -16,7 +16,7 @@ A minimalist, battery-conscious Android home launcher inspired by Nothing Launch
 - **Flexible Persistent Dock & Overflow Management:** Configure **3 to 6 Dock slots** (default 5) with responsive `BoxWithConstraints` icon sizing, non-destructive slot reduction that preserves all pinned apps in exact order, accessible **Dock Overflow** management (`DockOverflowDialog`, Edit Mode, Home Customize, and Settings) to launch, promote/reorder, move back to Home, or remove overflow apps, and crash-safe two-phase Home-to-Dock transfers with idempotent startup reconciliation.
 - **Native Android App Widgets:** Place, bind, configure, resize, and remove standard Android App Widgets via lifecycle-scoped `AppWidgetHost` (`onStart()` / `onStop()`), unified Activity Result API (`widgetBindPermissionLauncher` & `widgetConfigureLauncher`), real Activity state saving (`stateNotNeeded` removed from `MainActivity`), strict `PendingWidgetBindRequest` Bundle validation with orphaned widget ID cleanup, real container-measured `updateAppWidgetSize()` updates, and deterministic `deleteAppWidgetId()` cleanup.
 - **Standard Icon Pack Support:** Discover and apply Nova/ADW/Apex/Go-compatible icon packs (`appfilter.xml`) while keeping colorful icons as the default, with optional Monochrome Icons and atomic generation-gated icon cache invalidation.
-- **Optional Privacy-First Notification Dots:** Disabled by default (`notificationDotsEnabled = false`). When explicitly enabled with Android Notification Access, tracks only `(packageName, notificationKey)` counts in memory—never reading, storing, or logging notification text, titles, or payloads. Disabling immediately clears internal memory maps and ignores incoming events.
+- **Notification Listener Omitted in Default Sideloadable Builds:** Default GitHub Debug and Release APKs intentionally omit `DotNotificationListenerService` and `android.permission.BIND_NOTIFICATION_LISTENER_SERVICE` (and hide Notification Dots settings) to avoid triggering sensitive-permission installation blocks on sideloaded builds. The privacy-first listener code and manifest overlay are preserved separately under `app/src/notificationDots/` for a potential future official store distribution.
 - **Local Backup & Restore (SAF, Schema v2 + v1 Backward Compatibility):** Zero-permission JSON export/import via Android Storage Access Framework supporting both v2.0 backups (gestures, dock slots, drawer favorites) and v1.5.x (`schemaVersion = 1`) backups, with strict pre-mutation validation, durable Room-backed rollback journal (`restore_journal`), gated startup recovery (`StartupRecoveryOverlay`), and safe widget rebind placeholders.
 - **Theming, Accessibility & Localization:** Pure AMOLED `#000000` default dark surface, Light/Dark/System themes, curated accent palettes + Material You Dynamic Color, Compose semantics (`heading`, `selected`, `Role.Switch`/`Role.Tab`/`Role.Button`), `>= 48dp` touch targets, and verified 1:1 English & Persian (`fa`, RTL) string parity.
 
@@ -26,7 +26,7 @@ A minimalist, battery-conscious Android home launcher inspired by Nothing Launch
 
 - Zero network permissions (`INTERNET` and `ACCESS_NETWORK_STATE` explicitly stripped).
 - Zero broad storage permissions (`READ_EXTERNAL_STORAGE` / `WRITE_EXTERNAL_STORAGE` not requested).
-- Zero Usage Access, Accessibility Service, Device Admin, or hidden API usage.
+- Zero Usage Access, Accessibility Service, Notification Listener Service (in default sideloadable builds), SMS permissions, Device Admin, or hidden API usage.
 - Zero `WorkManager` background jobs, wake locks, or polling loops.
 - `HorizontalPager(beyondViewportPageCount = 0)` keeps offscreen Home pages uncomposed.
 - Single-lock 8 MB byte-budgeted `AppIconCache` with monotonic global `cacheGeneration` and `onTrimMemory()` handling.
@@ -57,3 +57,27 @@ A minimalist, battery-conscious Android home launcher inspired by Nothing Launch
 # Build Debug, unsigned Release, Benchmark target APK, and Macrobenchmark test APK
 ./gradlew :app:assembleDebug :app:assembleRelease :app:assembleBenchmark :benchmark:assembleBenchmark
 ```
+
+---
+
+## GitHub Actions Artifacts & Release Signing
+
+### Artifacts
+- **`DotLauncher-debug`** (`DotLauncher-debug.apk`) — Signed debug build uploaded on branch pushes, pull requests, and manual runs.
+- **`DotLauncher-release-unsigned`** (`DotLauncher-release-unsigned.apk`) — Unsigned release build for CI/local verification only; **not** an installable release and never attached to GitHub Releases.
+- **`DotLauncher-release-signed`** (`DotLauncher-release-signed.apk`) — Signed, `zipalign`ed, and `apksigner`-verified release APK built and published **only** when a version tag matching `v*` (for example `v2.0.2`) is pushed.
+
+### Required Repository Secrets for Tag Releases (`v*`)
+Push a version tag (e.g., `git tag v2.0.2 && git push origin v2.0.2`) after configuring these four GitHub repository secrets:
+- `KEYSTORE_BASE64` — Base64-encoded release keystore (`.jks` / `.p12`)
+- `KEYSTORE_PASSWORD` — Keystore password
+- `KEY_ALIAS` — Release signing key alias
+- `KEY_PASSWORD` — Private key password
+
+If any of the four secrets is missing on a version tag push, the `release` job fails explicitly instead of publishing an unsigned build.
+
+### Debug APK Signature Consistency
+Gradle's default `debug` signing config reads `~/.android/debug.keystore`. Because GitHub-hosted runners are ephemeral:
+- Optionally configure the `DEBUG_KEYSTORE_BASE64` GitHub secret (standard Android debug keystore credentials: `android` / `androiddebugkey` / `android`) to keep CI Debug APK signatures stable across workflow runs.
+- If `DEBUG_KEYSTORE_BASE64` is not configured, each CI run generates a fresh ephemeral debug keystore, so Debug APKs from different workflow runs cannot update an earlier CI Debug APK in place without uninstalling first.
+

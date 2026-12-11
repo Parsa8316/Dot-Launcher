@@ -112,6 +112,7 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
     activeIconPackLabel: String? = null,
     notificationAccessGranted: Boolean = false,
+    notificationDotsSupported: Boolean = BuildConfig.NOTIFICATION_DOTS_SUPPORTED,
     onOpenIconPackPicker: () -> Unit = {},
     onSetNotificationDotsEnabled: (Boolean) -> Unit = {},
     onOpenNotificationAccessSettings: () -> Unit = {},
@@ -619,76 +620,78 @@ fun SettingsScreen(
                     )
                 }
 
-                // 5b. Optional Notification Dots (Disabled by Default)
-                item(key = "section_notifications") {
-                    DotSectionHeader(title = stringResource(R.string.settings_section_notifications))
-                }
-                item(key = "notification_dots_toggle") {
-                    DotToggleRow(
-                        title = stringResource(R.string.settings_notif_dots_title),
-                        subtitle = stringResource(R.string.settings_notif_dots_subtitle),
-                        checked = prefs.notificationDotsEnabled,
-                        onCheckedChange = onSetNotificationDotsEnabled,
-                        testTag = "settings_notif_dots_toggle"
-                    )
-                }
-                item(key = "notification_access_card") {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_notif_access_card")
-                    ) {
-                        Column(
+                // 5b. Optional Notification Dots (hidden in default sideloadable builds)
+                if (notificationDotsSupported) {
+                    item(key = "section_notifications") {
+                        DotSectionHeader(title = stringResource(R.string.settings_section_notifications))
+                    }
+                    item(key = "notification_dots_toggle") {
+                        DotToggleRow(
+                            title = stringResource(R.string.settings_notif_dots_title),
+                            subtitle = stringResource(R.string.settings_notif_dots_subtitle),
+                            checked = prefs.notificationDotsEnabled,
+                            onCheckedChange = onSetNotificationDotsEnabled,
+                            testTag = "settings_notif_dots_toggle"
+                        )
+                    }
+                    item(key = "notification_access_card") {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                .testTag("settings_notif_access_card")
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(
-                                    imageVector = if (notificationAccessGranted) {
-                                        Icons.Outlined.NotificationsActive
-                                    } else {
-                                        Icons.Outlined.NotificationsNone
-                                    },
-                                    contentDescription = null,
-                                    tint = if (notificationAccessGranted) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.secondary
-                                    },
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = stringResource(
-                                        if (notificationAccessGranted) {
-                                            R.string.settings_notif_access_granted
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (notificationAccessGranted) {
+                                            Icons.Outlined.NotificationsActive
                                         } else {
-                                            R.string.settings_notif_access_required
-                                        }
-                                    ),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                            Icons.Outlined.NotificationsNone
+                                        },
+                                        contentDescription = null,
+                                        tint = if (notificationAccessGranted) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.secondary
+                                        },
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(
+                                            if (notificationAccessGranted) {
+                                                R.string.settings_notif_access_granted
+                                            } else {
+                                                R.string.settings_notif_access_required
+                                            }
+                                        ),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                Text(
+                                    text = stringResource(R.string.settings_notif_privacy_note),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                ActionSheetRow(
+                                    label = stringResource(R.string.settings_notif_access_button),
+                                    icon = Icons.Outlined.NotificationsNone,
+                                    accent = !notificationAccessGranted,
+                                    testTag = "settings_notif_access_button",
+                                    onClick = onOpenNotificationAccessSettings
                                 )
                             }
-                            Text(
-                                text = stringResource(R.string.settings_notif_privacy_note),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            ActionSheetRow(
-                                label = stringResource(R.string.settings_notif_access_button),
-                                icon = Icons.Outlined.NotificationsNone,
-                                accent = !notificationAccessGranted,
-                                testTag = "settings_notif_access_button",
-                                onClick = onOpenNotificationAccessSettings
-                            )
                         }
                     }
                 }

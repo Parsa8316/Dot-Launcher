@@ -6,6 +6,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.AndroidAppRepository
 import com.example.data.AppRepository
 import com.example.data.LauncherPreferencesRepository
@@ -71,7 +72,8 @@ class LauncherViewModel(
     private val timeProvider: () -> Date = { Date() },
     private val packageRefreshDebounceMs: Long = DEFAULT_PACKAGE_REFRESH_DEBOUNCE_MS,
     private val preferencesBackupStore: PreferencesBackupStore = preferencesRepository,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val notificationDotsSupported: Boolean = BuildConfig.NOTIFICATION_DOTS_SUPPORTED
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -503,6 +505,11 @@ class LauncherViewModel(
     }
 
     fun refreshNotificationAccessStatus() {
+        if (!notificationDotsSupported) {
+            _notificationAccessGranted.value = false
+            notificationDotStore.onPermissionRevoked()
+            return
+        }
         val granted = runCatching { notificationAccessChecker() }.getOrDefault(false)
         _notificationAccessGranted.value = granted
         if (!granted) {
@@ -513,6 +520,10 @@ class LauncherViewModel(
     }
 
     private fun syncNotificationDotStoreState(preferenceEnabled: Boolean) {
+        if (!notificationDotsSupported) {
+            notificationDotStore.setEnabled(false)
+            return
+        }
         val accessGranted = _notificationAccessGranted.value
         val shouldTrack = preferenceEnabled && accessGranted
         notificationDotStore.setEnabled(shouldTrack)
@@ -1336,6 +1347,12 @@ class LauncherViewModel(
         if (!isStartupRecoveryCompleted) return
         viewModelScope.launch {
             if (!isStartupRecoveryCompleted) return@launch
+            if (!notificationDotsSupported) {
+                _notificationAccessGranted.value = false
+                notificationDotStore.setEnabled(false)
+                preferencesRepository.setNotificationDotsEnabled(false)
+                return@launch
+            }
             if (enabled) {
                 val granted = runCatching { notificationAccessChecker() }.getOrDefault(false)
                 _notificationAccessGranted.value = granted

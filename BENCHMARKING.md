@@ -28,9 +28,9 @@ This document separates **implemented optimizations**, **honest feature power/me
 
 Two optional Android-integrated capabilities change the baseline resource profile when a user enables them:
 
-1. **Optional Notification Dots (`DotNotificationListenerService`):**
-   - **Disabled by default** (`notificationDotsEnabled = false`) and requires explicit user opt-in in Android's **Notification access** system settings.
-   - **Not zero-overhead when Android Notification Access is granted:** Once Android binds a `NotificationListenerService`, the OS delivers notification lifecycle callbacks to the app process even while Home is backgrounded. When the in-app toggle is OFF, `DotNotificationListenerService` immediately early-returns and `NotificationDotStore` retains zero entries in memory. Users prioritizing strictly zero OS service binding should leave Notification Access revoked in Android system settings.
+1. **Optional Notification Dots (`app/src/notificationDots/` — omitted from default sideloadable builds):**
+   - Default Debug, Release, and Benchmark builds intentionally omit `DotNotificationListenerService` and `android.permission.BIND_NOTIFICATION_LISTENER_SERVICE` from their merged manifests and DEX, and hide Notification Dots settings (`BuildConfig.NOTIFICATION_DOTS_SUPPORTED = false`).
+   - If enabled in a future official store distribution using the separated `app/src/notificationDots/` source set, granting Android Notification Access binds a `NotificationListenerService` to the app process even while Home is backgrounded; while the in-app toggle is OFF, `NotificationDotStore` retains zero entries in memory.
 2. **Native Android App Widgets (`AppWidgetHost` / `AppWidgetHostView`):**
    - `MainActivity` scopes `AppWidgetHost.startListening()` to `onStart()` and `stopListening()` to `onStop()`, and `HorizontalPager(beyondViewportPageCount = 0)` avoids inflating offscreen widget views.
    - **Third-party widget providers control their own update schedules, remote views, and bitmap payloads.** Heavy widgets increase memory PSS and wakeup frequency independently of Dot Launcher's code.

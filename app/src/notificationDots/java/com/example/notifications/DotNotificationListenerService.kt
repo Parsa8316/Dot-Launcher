@@ -1,15 +1,15 @@
 package com.example.notifications
 
 import android.app.Notification
-import android.content.Context
-import android.content.Intent
-import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
-import androidx.core.app.NotificationManagerCompat
 
 /**
  * Optional, privacy-preserving Android [NotificationListenerService] for Dot Launcher.
+ *
+ * Preserved in the separated `app/src/notificationDots/` source set for a future official store
+ * distribution. Intentionally excluded from default sideloadable Debug and Release builds so their
+ * merged manifests and DEX do not declare `BIND_NOTIFICATION_LISTENER_SERVICE`.
  *
  * Privacy & battery guarantees:
  * - Fast-path ignores all incoming callbacks whenever [NotificationDotStore.shared] is disabled,
@@ -73,25 +73,5 @@ class DotNotificationListenerService : NotificationListenerService() {
         val flags = sbn.notification?.flags ?: 0
         if ((flags and Notification.FLAG_GROUP_SUMMARY) != 0) return false
         return sbn.packageName != packageName
-    }
-}
-
-object NotificationAccessHelper {
-
-    fun isNotificationAccessGranted(context: Context): Boolean {
-        return runCatching {
-            NotificationManagerCompat.getEnabledListenerPackages(context.applicationContext)
-                .contains(context.packageName)
-        }.getOrDefault(false)
-    }
-
-    fun openNotificationListenerSettings(context: Context): Boolean {
-        val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        return runCatching {
-            context.startActivity(intent)
-            true
-        }.getOrDefault(false)
     }
 }

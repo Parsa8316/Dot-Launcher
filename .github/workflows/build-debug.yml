@@ -9,12 +9,13 @@ on:
   workflow_dispatch:
 
 # Least-privilege default: all PR and branch CI jobs are strictly read-only.
+# Pushing a version tag such as v2.0.2 (matching refs/tags/v*) triggers the signed release job.
 permissions:
   contents: read
 
 jobs:
   build-and-test:
-    name: Test, Lint, Benchmark Compile, Debug & Unsigned Release APK
+    name: Test, Lint, Manifest Audit, Benchmark Compile, Debug & Unsigned Release APK
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -34,19 +35,32 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Ensure debug.keystore exists
+      - name: Configure Debug Keystore (~/.android/debug.keystore)
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
+          set -euo pipefail
           mkdir -p ~/.android
-          if [ ! -f ~/.android/debug.keystore ]; then
-            keytool -genkeypair -v \
+          if [ -n "${DEBUG_KEYSTORE_BASE64:-}" ]; then
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > ~/.android/debug.keystore
+            chmod 600 ~/.android/debug.keystore
+            if [ ! -s ~/.android/debug.keystore ]; then
+              echo "::error::Decoded DEBUG_KEYSTORE_BASE64 produced an empty keystore file."
+              exit 1
+            fi
+            echo "Using stable CI debug keystore from DEBUG_KEYSTORE_BASE64 at ~/.android/debug.keystore."
+          else
+            rm -f ~/.android/debug.keystore
+            keytool -genkeypair \
               -keystore ~/.android/debug.keystore \
               -storepass android \
               -alias androiddebugkey \
               -keypass android \
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
+            chmod 600 ~/.android/debug.keystore
+            echo "::warning::DEBUG_KEYSTORE_BASE64 secret is not configured; generated an ephemeral ~/.android/debug.keystore for this runner. Debug APKs from different CI runs will have different signing keys and may not update an existing installation in place."
           fi
-          cp ~/.android/debug.keystore ./debug.keystore
 
       - name: Locate Android project directory
         id: locate
@@ -121,7 +135,7 @@ jobs:
             gradle :app:assembleDebug --stacktrace
           fi
           mkdir -p dist
-          cp app/build/outputs/apk/debug/*.apk dist/DotLauncher-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk dist/DotLauncher-debug.apk
 
       - name: Build Unsigned Release APK
         working-directory: ${{ steps.locate.outputs.project_dir }}
@@ -138,7 +152,7 @@ jobs:
           mkdir -p dist
           cp "$UNSIGNED_APK" dist/DotLauncher-release-unsigned.apk
 
-      - name: Verify Benchmark Profileable Manifest & Baseline Profile Packaging
+      - name: Verify Merged Manifests, Sensitive-Permission Exclusion & Baseline Profile Packaging
         working-directory: ${{ steps.locate.outputs.project_dir }}
         run: |
           set -euo pipefail
@@ -173,6 +187,86 @@ jobs:
           echo "  debug:          $DEBUG_MANIFEST"
           echo "  benchmark-test: $BENCH_TEST_MANIFEST"
 
+          # Strict XML + text audit of merged Debug, Release, and Benchmark manifests
+          python3 - "$DEBUG_MANIFEST" "$RELEASE_MANIFEST" "$BENCH_MANIFEST" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+
+          ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
+          FORBIDDEN_TOKENS = (
+              "DotNotificationListenerService",
+              "BIND_NOTIFICATION_LISTENER_SERVICE",
+              "NotificationListenerService",
+              "READ_SMS",
+              "RECEIVE_SMS",
+              "SEND_SMS",
+              "BIND_ACCESSIBILITY_SERVICE",
+              "AccessibilityService",
+          )
+          FORBIDDEN_PERMISSIONS = {
+              "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE",
+              "android.permission.READ_SMS",
+              "android.permission.RECEIVE_SMS",
+              "android.permission.SEND_SMS",
+              "android.permission.BIND_ACCESSIBILITY_SERVICE",
+              "android.permission.INTERNET",
+              "android.permission.ACCESS_NETWORK_STATE",
+          }
+
+          for manifest_path in sys.argv[1:]:
+              with open(manifest_path, "r", encoding="utf-8") as fh:
+                  raw = fh.read()
+              for token in FORBIDDEN_TOKENS:
+                  if token in raw:
+                      print(f"ERROR: Forbidden token '{token}' found in merged manifest {manifest_path}", file=sys.stderr)
+                      sys.exit(1)
+
+              root = ET.fromstring(raw)
+              perms = {
+                  elem.attrib.get(f"{ANDROID_NS}name", "")
+                  for elem in root.findall("uses-permission")
+              }
+              bad_perms = perms.intersection(FORBIDDEN_PERMISSIONS)
+              if bad_perms:
+                  print(f"ERROR: Forbidden permissions {sorted(bad_perms)} found in {manifest_path}", file=sys.stderr)
+                  sys.exit(1)
+
+              if "android.permission.QUERY_ALL_PACKAGES" not in perms:
+                  print(f"ERROR: Required launcher permission QUERY_ALL_PACKAGES missing from {manifest_path}", file=sys.stderr)
+                  sys.exit(1)
+
+              app_elem = root.find("application")
+              assert app_elem is not None, f"Missing <application> in {manifest_path}"
+              for svc in app_elem.findall("service"):
+                  svc_name = svc.attrib.get(f"{ANDROID_NS}name", "")
+                  svc_perm = svc.attrib.get(f"{ANDROID_NS}permission", "")
+                  actions = [
+                      act.attrib.get(f"{ANDROID_NS}name", "")
+                      for flt in svc.findall("intent-filter")
+                      for act in flt.findall("action")
+                  ]
+                  if (
+                      "DotNotificationListenerService" in svc_name
+                      or svc_perm in (
+                          "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE",
+                          "android.permission.BIND_ACCESSIBILITY_SERVICE",
+                      )
+                      or any(
+                          a in (
+                              "android.service.notification.NotificationListenerService",
+                              "android.accessibilityservice.AccessibilityService",
+                          )
+                          for a in actions
+                      )
+                  ):
+                      print(
+                          f"ERROR: Disallowed sensitive service '{svc_name}' (permission='{svc_perm}', actions={actions}) in {manifest_path}",
+                          file=sys.stderr,
+                      )
+                      sys.exit(1)
+
+              print(f"PASS merged manifest security audit: {manifest_path}")
+          PY
+
           # Benchmark target manifest must be profileable and non-debuggable
           grep -q 'profileable' "$BENCH_MANIFEST"
           grep -q 'android:shell="true"' "$BENCH_MANIFEST"
@@ -201,6 +295,30 @@ jobs:
             echo "Note: Custom app/src/main/baseline-prof.txt is NOT committed yet (physical device generation pending); Release APK currently packages transitive Jetpack ART profiles only."
           fi
 
+      - name: Verify Debug APK is Signed and Unsigned Release APK is Unsigned
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS_DIR=$(ls -d "${ANDROID_SDK_ROOT:-}/build-tools/"* 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$BUILD_TOOLS_DIR" ]; then
+            BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME:-}/build-tools/"* 2>/dev/null | sort -V | tail -n 1 || true)
+          fi
+          if [ -z "$BUILD_TOOLS_DIR" ] || [ ! -x "$BUILD_TOOLS_DIR/apksigner" ]; then
+            echo "::error::Android SDK build-tools apksigner not found."
+            exit 1
+          fi
+          echo "Using Android build-tools: $BUILD_TOOLS_DIR"
+
+          echo "Verifying Debug APK signature..."
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs dist/DotLauncher-debug.apk
+
+          echo "Confirming Unsigned Release APK has no signature..."
+          if "$BUILD_TOOLS_DIR/apksigner" verify dist/DotLauncher-release-unsigned.apk >/dev/null 2>&1; then
+            echo "::error::dist/DotLauncher-release-unsigned.apk is unexpectedly signed!"
+            exit 1
+          fi
+          echo "PASS: DotLauncher-release-unsigned.apk is confirmed unsigned."
+
       - name: Upload Test & Lint Reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -227,7 +345,9 @@ jobs:
           path: ${{ steps.locate.outputs.project_dir }}/dist/DotLauncher-release-unsigned.apk
           retention-days: 14
 
-  # Isolated tag-only signing and release job. Never runs on pull requests or untagged branches.
+  # Isolated tag-only signing and release job.
+  # Requires pushing a version tag such as v2.0.2 (refs/tags/v*).
+  # Fails explicitly if any required signing secret is missing.
   release:
     name: Sign Release APK & Publish Tag Release
     runs-on: ubuntu-latest
@@ -237,6 +357,26 @@ jobs:
       contents: write
 
     steps:
+      - name: Validate Release Signing Secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          MISSING=()
+          [ -n "${KEYSTORE_BASE64:-}" ]   || MISSING+=("KEYSTORE_BASE64")
+          [ -n "${KEYSTORE_PASSWORD:-}" ] || MISSING+=("KEYSTORE_PASSWORD")
+          [ -n "${KEY_ALIAS:-}" ]         || MISSING+=("KEY_ALIAS")
+          [ -n "${KEY_PASSWORD:-}" ]      || MISSING+=("KEY_PASSWORD")
+
+          if [ "${#MISSING[@]}" -gt 0 ]; then
+            echo "::error::Release signing failed for tag ${GITHUB_REF}: missing required GitHub secret(s): ${MISSING[*]}. Configure KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD before tagging a release."
+            exit 1
+          fi
+          echo "All four required release signing secrets are present."
+
       - name: Download Debug APK Artifact
         uses: actions/download-artifact@v4
         with:
@@ -249,56 +389,58 @@ jobs:
           name: DotLauncher-release-unsigned
           path: dist
 
-      - name: Check Release Signing Secrets
-        id: check_signing
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "has_signing=true" >> "$GITHUB_OUTPUT"
-            echo "Release signing secrets detected."
-          else
-            echo "has_signing=false" >> "$GITHUB_OUTPUT"
-            echo "Release signing secrets not configured; GitHub Release will be skipped."
-          fi
-
       - name: Sign & Verify Release APK
-        if: steps.check_signing.outputs.has_signing == 'true'
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
+          set -euo pipefail
+          BUILD_TOOLS_DIR=$(ls -d "${ANDROID_SDK_ROOT:-}/build-tools/"* 2>/dev/null | sort -V | tail -n 1 || true)
           if [ -z "$BUILD_TOOLS_DIR" ]; then
-            BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
+            BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME:-}/build-tools/"* 2>/dev/null | sort -V | tail -n 1 || true)
           fi
-          if [ -z "$BUILD_TOOLS_DIR" ]; then
-            echo "Error: Android SDK build-tools not found."
+          if [ -z "$BUILD_TOOLS_DIR" ] || [ ! -x "$BUILD_TOOLS_DIR/zipalign" ] || [ ! -x "$BUILD_TOOLS_DIR/apksigner" ]; then
+            echo "::error::Android SDK build-tools (zipalign/apksigner) not found."
             exit 1
           fi
           echo "Using Android build-tools: $BUILD_TOOLS_DIR"
 
+          if [ ! -s dist/DotLauncher-release-unsigned.apk ]; then
+            echo "::error::Missing dist/DotLauncher-release-unsigned.apk."
+            exit 1
+          fi
+
           KEYSTORE_TMP="$(mktemp /tmp/release-keystore.XXXXXX.jks)"
+          chmod 600 "$KEYSTORE_TMP"
           trap 'rm -f "$KEYSTORE_TMP" dist/DotLauncher-release-aligned.apk' EXIT
-          echo "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_TMP"
+
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_TMP"
+          if [ ! -s "$KEYSTORE_TMP" ]; then
+            echo "::error::Decoded KEYSTORE_BASE64 produced an empty keystore file."
+            exit 1
+          fi
 
           "$BUILD_TOOLS_DIR/zipalign" -f -p 4 dist/DotLauncher-release-unsigned.apk dist/DotLauncher-release-aligned.apk
+          "$BUILD_TOOLS_DIR/zipalign" -c -p 4 dist/DotLauncher-release-aligned.apk
+
           "$BUILD_TOOLS_DIR/apksigner" sign \
             --ks "$KEYSTORE_TMP" \
-            --ks-pass "env:STORE_PASSWORD" \
+            --ks-pass "env:KEYSTORE_PASSWORD" \
             --ks-key-alias "$KEY_ALIAS" \
             --key-pass "env:KEY_PASSWORD" \
             --out dist/DotLauncher-release-signed.apk \
             dist/DotLauncher-release-aligned.apk
-          "$BUILD_TOOLS_DIR/apksigner" verify --verbose dist/DotLauncher-release-signed.apk
+
+          if [ ! -s dist/DotLauncher-release-signed.apk ]; then
+            echo "::error::apksigner did not produce dist/DotLauncher-release-signed.apk."
+            exit 1
+          fi
+
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs dist/DotLauncher-release-signed.apk
 
       - name: Upload Signed Release APK Artifact
-        if: steps.check_signing.outputs.has_signing == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: DotLauncher-release-signed
@@ -306,7 +448,6 @@ jobs:
           retention-days: 90
 
       - name: Publish GitHub Release on Version Tag (Signed Release Only)
-        if: steps.check_signing.outputs.has_signing == 'true'
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
@@ -315,9 +456,3 @@ jobs:
             dist/DotLauncher-release-signed.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Notice when GitHub Release Skipped (No Signing Secrets)
-        if: steps.check_signing.outputs.has_signing != 'true'
-        run: |
-          echo "Skipping GitHub Release publication for tag $GITHUB_REF because release signing secrets are not configured."
-          echo "Unsigned Release APKs are not published as end-user releases. Configure KEYSTORE_BASE64, STORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD to enable signed releases."

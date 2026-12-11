@@ -897,6 +897,50 @@ class HardeningRegressionTest {
         assertTrue(store.activeCounts.value.isEmpty())
     }
 
+    @Test
+    fun defaultBuild_notificationDotsDisabledAndFailClosed_withoutAffectingAppDiscovery() = runBlocking {
+        assertFalse(
+            "Default sideloadable build must keep NOTIFICATION_DOTS_SUPPORTED = false",
+            BuildConfig.NOTIFICATION_DOTS_SUPPORTED
+        )
+        assertFalse(
+            com.example.notifications.NotificationAccessHelper.isNotificationAccessGranted(context)
+        )
+        assertFalse(
+            com.example.notifications.NotificationAccessHelper.openNotificationListenerSettings(context)
+        )
+
+        val db = WorkspaceDatabase.createInMemory(context)
+        try {
+            val workspaceRepo = RoomWorkspaceRepository(db)
+            val dsFile = File(tempFolder.newFolder(), "notif_disabled_prefs.preferences_pb")
+            val prefsRepo = LauncherPreferencesRepository(
+                PreferenceDataStoreFactory.create(scope = dataStoreScope, produceFile = { dsFile })
+            )
+            val store = NotificationDotStore(initialEnabled = true)
+            val vm = LauncherViewModel(
+                appRepository = FakeHardeningAppRepository(sampleApps()),
+                preferencesRepository = prefsRepo,
+                workspaceRepository = workspaceRepo,
+                notificationDotStore = store,
+                notificationAccessChecker = { true }
+            )
+            waitUntil { vm.startupRecoveryState.value is StartupRecoveryState.Ready }
+
+            vm.refreshNotificationAccessStatus()
+            assertFalse(vm.notificationAccessGranted.value)
+            assertFalse(store.isEnabled())
+
+            vm.setNotificationDotsEnabled(true)
+            waitUntil { !vm.uiState.value.preferences.notificationDotsEnabled && !store.isEnabled() }
+            assertFalse(vm.notificationAccessGranted.value)
+            assertFalse(store.isEnabled())
+            assertEquals(4, vm.uiState.value.allApps.size)
+        } finally {
+            db.close()
+        }
+    }
+
     private fun sampleApps(): List<AppInfo> = listOf(
         AppInfo("com.alpha", ".Main", "Alpha", "alpha", 'A'),
         AppInfo("com.beta", ".Main", "Beta", "beta", 'B'),

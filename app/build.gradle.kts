@@ -17,6 +17,7 @@ android {
         versionName = "2.0.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("boolean", "NOTIFICATION_DOTS_SUPPORTED", "false")
     }
 
     // ۱. کل بلوک signingConfigs کامنت شده تا امضا در GitHub Actions انجام شود:

@@ -310,7 +310,6 @@ class LauncherV15ComposeUiTest {
     fun settingsScreen_persianRtlAndLargeFontScale_displaysV15ControlsCleanly() {
         var exportClicked = false
         var importClicked = false
-        var notifAccessClicked = false
 
         composeRule.setContent {
             CompositionLocalProvider(LocalDensity provides Density(density = 2f, fontScale = 1.5f)) {
@@ -346,7 +345,6 @@ class LauncherV15ComposeUiTest {
                         onSetAnimationLevel = {},
                         onOpenHiddenApps = {},
                         onResetSettings = {},
-                        onOpenNotificationAccessSettings = { notifAccessClicked = true },
                         onExportBackup = { exportClicked = true },
                         onImportBackup = { importClicked = true }
                     )
@@ -358,16 +356,68 @@ class LauncherV15ComposeUiTest {
         listNode.performScrollToNode(hasTestTag("settings_icon_pack_button"))
         composeRule.onNodeWithTag("settings_icon_pack_button").assertIsDisplayed()
 
-        listNode.performScrollToNode(hasTestTag("settings_notif_access_button"))
-        composeRule.onNodeWithTag("settings_notif_dots_toggle").assertIsDisplayed()
-        composeRule.onNodeWithTag("settings_notif_access_button").performClick()
-        assertTrue(notifAccessClicked)
+        // Default sideloadable build must hide unavailable Notification Dots settings
+        composeRule.onNodeWithTag("settings_notif_dots_toggle").assertDoesNotExist()
+        composeRule.onNodeWithTag("settings_notif_access_button").assertDoesNotExist()
 
         listNode.performScrollToNode(hasTestTag("settings_backup_import_button"))
         composeRule.onNodeWithTag("settings_backup_export_button").performClick()
         composeRule.onNodeWithTag("settings_backup_import_button").performClick()
         assertTrue(exportClicked)
         assertTrue(importClicked)
+    }
+
+    @Test
+    @Config(qualifiers = "fa-ldrtl")
+    fun settingsScreen_whenOptionalNotificationDotsSupported_displaysControlsCleanly() {
+        var notifAccessClicked = false
+
+        composeRule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(density = 2f, fontScale = 1.5f)) {
+                DotHomeTheme {
+                    SettingsScreen(
+                        uiState = LauncherUiState(
+                            allApps = sampleApps,
+                            isLoadingApps = false,
+                            preferences = LauncherPreferences(notificationDotsEnabled = false)
+                        ),
+                        telemetry = LauncherTelemetry(installedAppCount = 4, cachedIconCount = 2),
+                        activeIconPackLabel = null,
+                        notificationAccessGranted = false,
+                        notificationDotsSupported = true,
+                        onBack = {},
+                        onRequestDefaultLauncher = {},
+                        onOpenHomeSettings = {},
+                        onSetThemeMode = {},
+                        onSetAccentPalette = {},
+                        onSetUseDynamicColor = {},
+                        onSetShowWallpaper = {},
+                        onOpenWallpaperPicker = {},
+                        onSetMonochromeIcons = {},
+                        onSetShowIconLabels = {},
+                        onSetHomeColumns = {},
+                        onSetDrawerLayout = {},
+                        onSetDrawerColumns = {},
+                        onSetIconSize = {},
+                        onSetShowClock = {},
+                        onSetUse24HourClock = {},
+                        onSetShowDate = {},
+                        onSetAutoFocusSearch = {},
+                        onSetSwipeDownAction = {},
+                        onSetAnimationLevel = {},
+                        onOpenHiddenApps = {},
+                        onResetSettings = {},
+                        onOpenNotificationAccessSettings = { notifAccessClicked = true }
+                    )
+                }
+            }
+        }
+
+        val listNode = composeRule.onNodeWithTag("settings_list")
+        listNode.performScrollToNode(hasTestTag("settings_notif_access_button"))
+        composeRule.onNodeWithTag("settings_notif_dots_toggle").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_notif_access_button").performClick()
+        assertTrue(notifAccessClicked)
     }
 
     @Test
