@@ -195,7 +195,7 @@ fun WorkspaceFolderTile(
 
     Box(
         modifier = modifier
-            .markHomeInteractiveChild(blockSwipes = false)
+            .markHomeInteractiveChild(blockSwipes = true)
             .clip(RoundedCornerShape(14.dp))
             .combinedClickable(
                 onClick = onTap,

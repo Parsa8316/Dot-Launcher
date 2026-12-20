@@ -135,7 +135,7 @@
     <string name="settings_swipe_down_search">جستجو</string>
     <string name="settings_swipe_down_notifications">تنظیمات اعلان</string>
     <string name="settings_swipe_down_off">خاموش</string>
-    <string name="settings_swipe_down_note">گزینه تنظیمات اعلان‌ها صفحه تنظیمات اعلان سیستم اندروید را باز می‌کند (لانچرهای شخص ثالث بدون مجوز دسترسی‌پذیری نمی‌توانند نوار اعلان را مستقیماً پایین بکشند).</string>
+    <string name="settings_swipe_down_note">گزینه تنظیمات اعلان‌ها صفحه تنظیمات اعلان سیستم اندروید را باز می‌کند. اندروید هیچ API عمومی برای باز کردن مستقیم نوار اعلان توسط لانچرهای شخص ثالث بدون مجوز دسترسی‌پذیری یا APIهای محدود سیستمی ارائه نمی‌دهد.</string>
 
     <string name="settings_animations_title">سطح انیمیشن</string>
     <string name="settings_anim_standard">روان</string>

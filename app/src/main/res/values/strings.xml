@@ -135,7 +135,7 @@
     <string name="settings_swipe_down_search">Search</string>
     <string name="settings_swipe_down_notifications">Notif settings</string>
     <string name="settings_swipe_down_off">Off</string>
-    <string name="settings_swipe_down_note">Notification settings opens Android’s system notification settings screen (third-party launchers cannot directly pull down the notification shade without Accessibility permissions).</string>
+    <string name="settings_swipe_down_note">Notification settings opens Android’s system notification settings screen. Android offers no public API for ordinary third-party launchers to expand the notification shade without Accessibility permissions or restricted system APIs.</string>
 
     <string name="settings_animations_title">Animation level</string>
     <string name="settings_anim_standard">Smooth</string>

@@ -261,8 +261,12 @@ fun Modifier.launcherHomeGestures(
                         movedPastSlop = true
                     }
 
-                    // Horizontal drag dominance (e.g. HorizontalPager swipe) aborts vertical Home swipes
-                    if (!swipeAborted && abs(dx) > touchSlop && abs(dx) >= abs(dy)) {
+                    // Clearly dominant horizontal drag (or actual HorizontalPager scroll via childScrolled/isConsumed)
+                    // aborts vertical Home swipes, while tiny early thumb roll does not prematurely kill a vertical flick.
+                    if (!swipeAborted &&
+                        abs(dx) > swipeThresholdPx * 0.6f &&
+                        abs(dx) > abs(dy) * 1.25f
+                    ) {
                         swipeAborted = true
                     }
 

@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -150,6 +151,7 @@ fun MultiPageHomeWorkspace(
         HorizontalPager(
             state = pagerState,
             beyondViewportPageCount = 0,
+            userScrollEnabled = safePages.size > 1,
             key = { index -> safePages.getOrNull(index)?.id ?: index.toLong() },
             modifier = Modifier
                 .weight(1f)
@@ -227,6 +229,9 @@ private fun HomePageGrid(
         Modifier.nestedScroll(it)
     } ?: Modifier
     val gridState = rememberLazyGridState()
+    val canScrollVertically by remember(gridState) {
+        derivedStateOf { gridState.canScrollForward || gridState.canScrollBackward }
+    }
     var draggedIndex by remember(isEditMode, page.id) { mutableIntStateOf(-1) }
     var dragAccumulator by remember(isEditMode, page.id) { mutableStateOf(Offset.Zero) }
     var selectedForActionIndex by remember(isEditMode, page.id) { mutableIntStateOf(-1) }
@@ -425,6 +430,7 @@ private fun HomePageGrid(
         LazyVerticalGrid(
             columns = GridCells.Fixed(columns),
             state = gridState,
+            userScrollEnabled = canScrollVertically,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()

@@ -58,6 +58,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -830,6 +831,9 @@ private fun HomePinnedGrid(
     val nestedScrollMod = gestureCoordinator?.nestedScrollConnection?.let {
         Modifier.nestedScroll(it)
     } ?: Modifier
+    val canScrollVertically by remember(gridState) {
+        derivedStateOf { gridState.canScrollForward || gridState.canScrollBackward }
+    }
     var draggedIndex by remember { mutableIntStateOf(-1) }
     var dragAccumulator by remember { mutableStateOf(Offset.Zero) }
     var selectedForSwapIndex by remember { mutableIntStateOf(-1) }
@@ -941,6 +945,7 @@ private fun HomePinnedGrid(
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns),
         state = gridState,
+        userScrollEnabled = canScrollVertically,
         modifier = modifier
             .then(nestedScrollMod)
             .then(dragModifier)

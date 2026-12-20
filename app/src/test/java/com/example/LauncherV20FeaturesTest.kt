@@ -449,6 +449,18 @@ class LauncherV20FeaturesTest {
         assertTrue("Expected test fixture JSON to contain invalid dockSlotCount", badDockJson.contains("\"dockSlotCount\": 9"))
         val badResult = LauncherBackupManager.parseAndValidate(badDockJson)
         assertTrue("Expected BackupParseResult.Invalid, got $badResult", badResult is BackupParseResult.Invalid)
+
+        // Verify unknown/unsupported gesture enum is rejected cleanly before mutating state
+        val badGestureJson = exportedJson.replace(
+            "\"swipeDownGestureAction\": \"LAUNCH_APP\"",
+            "\"swipeDownGestureAction\": \"OPEN_NOTIFICATION_SHADE\""
+        )
+        assertTrue(badGestureJson.contains("\"OPEN_NOTIFICATION_SHADE\""))
+        val badGestureResult = LauncherBackupManager.parseAndValidate(badGestureJson)
+        assertTrue(
+            "Expected unknown gesture action to fail validation, got $badGestureResult",
+            badGestureResult is BackupParseResult.Invalid
+        )
     }
 
     @Test
