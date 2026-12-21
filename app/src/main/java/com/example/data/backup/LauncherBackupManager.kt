@@ -89,7 +89,7 @@ object LauncherBackupManager {
     fun exportToJson(
         preferences: LauncherPreferences,
         workspace: WorkspaceSnapshot,
-        appVersion: String = "2.0.1",
+        appVersion: String = "2.0.2",
         exportedAtEpochMs: Long = System.currentTimeMillis()
     ): String {
         val root = JSONObject()
@@ -355,7 +355,7 @@ object LauncherBackupManager {
         return BackupParseResult.Valid(
             LauncherBackupPayload(
                 schemaVersion = schemaVersion,
-                appVersion = readString(root, "appVersion") ?: "2.0.1",
+                appVersion = readString(root, "appVersion") ?: "2.0.2",
                 exportedAtEpochMs = readExactLong(root, "exportedAtEpochMs") ?: 0L,
                 preferences = preferences,
                 pages = parsedPages

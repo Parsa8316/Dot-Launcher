@@ -39,7 +39,7 @@ sealed interface StartupRecoveryState {
 
 data class LauncherBackupPayload(
     val schemaVersion: Int = BACKUP_SCHEMA_VERSION,
-    val appVersion: String = "2.0.1",
+    val appVersion: String = "2.0.2",
     val exportedAtEpochMs: Long = 0L,
     val preferences: LauncherPreferences,
     val pages: List<RestorePageSpec>

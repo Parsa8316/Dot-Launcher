@@ -106,7 +106,7 @@ unzip -l app/build/outputs/apk/release/app-release-unsigned.apk | grep assets/de
 
 ### Prerequisites
 - Physical Android device (Android 12–16 recommended) with USB Debugging or Wireless ADB.
-- Signed Release APK (`com.dotlauncher.app`, `versionName = 2.0.1`, R8 enabled) installed and set as default Home app.
+- Signed Release APK (`com.dotlauncher.app`, `versionName = 2.0.2`, R8 enabled) installed and set as default Home app.
 - For comparative battery tests, lock manual display brightness (e.g., 50%), fixed refresh rate, identical wallpaper, matched widget set, matched notification access state, and unplugged battery state.
 
 ### 5.1 App Startup (Cold & Warm)
@@ -142,7 +142,7 @@ Run matched 12–24 hour sessions from 100% charge with `adb shell dumpsys batte
 
 ## 6. Actual Measured Results
 
-| Metric | Device / Android Version | Dot Launcher 2.0.1 (Baseline) | Dot Launcher 2.0.1 (Widgets + Dots ON) | Stock Launcher Baseline | Status |
+| Metric | Device / Android Version | Dot Launcher 2.0.2 (Baseline) | Dot Launcher 2.0.2 (Widgets + Dots ON) | Stock Launcher Baseline | Status |
 |---|---|---|---|---|---|
 | Cold / Warm Startup (`StartupBenchmark` / `TotalTime`) | — | Not yet measured | Not yet measured | Not yet measured | Pending physical device |
 | Home / Drawer / Settings Frame Times (`LauncherInteractionBenchmark` 90th/95th ms) | — | Not yet measured | Not yet measured | Not yet measured | Pending physical device |

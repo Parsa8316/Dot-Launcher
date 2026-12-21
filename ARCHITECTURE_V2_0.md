@@ -1,14 +1,14 @@
-# Dot Launcher 2.0.1 — Architecture & Engineering Reference
+# Dot Launcher 2.0.2 — Architecture & Engineering Reference
 
 **Package / Application ID:** `com.dotlauncher.app` (`namespace = "com.example"`)  
-**Version:** `2.0.1` (`versionCode = 8`)  
+**Version:** `2.0.2` (`versionCode = 9`)  
 **SDK:** `minSdk = 24`, `targetSdk = 36`, Kotlin + Jetpack Compose + Material 3 + Room (v3) + DataStore + ProfileInstaller
 
 ---
 
 ## 1. Architecture Overview
 
-Dot Launcher 2.0.1 builds directly on the verified v1.5.2 / v2.0.0 MVVM / Repository / StateFlow architecture without introducing background services, network permissions, Usage Access, Accessibility Services, or heavy third-party frameworks.
+Dot Launcher 2.0.2 builds directly on the verified v1.5.2 / v2.0.0 / v2.0.1 MVVM / Repository / StateFlow architecture without introducing background services, network permissions, Usage Access, Accessibility Services, or heavy third-party frameworks.
 
 ### Subsystem Map
 - **Preferences (`LauncherPreferencesRepository` / `PreferencesBackupStore`, DataStore):** Theme, accent palette, Dynamic Color, Home/Drawer grid density, icon size, clock/date toggles, configurable Dock slot count (`3..6`), Dock pins, internal crash-recovery marker (`PENDING_DOCK_ROOM_CLEANUP_COMPONENTS`), Drawer Favorites (`<= 12`), Hidden apps, customizable Home gestures (`swipeUpAction`, `swipeDownGestureAction`, `doubleTapAction`, plus per-slot `LAUNCH_APP` component keys), selected Icon Pack package, Notification Dots opt-in flag, active Home page ID, and legacy migration flags.
@@ -30,7 +30,7 @@ Dot Launcher 2.0.1 builds directly on the verified v1.5.2 / v2.0.0 MVVM / Reposi
 - **Conflict-Free Pointer Isolation (`GestureContainer.kt`, `HomeScreen.kt`):**
   - `launcherHomeGestures` is attached exclusively to the middle `home_gesture_surface` (`Modifier.weight(1f)`) with `enabled = !uiState.isHomeEditMode`, keeping `HomeTopBar`, banners, and `FavoritesDock` outside background gesture capture.
   - Uses a single `awaitEachGesture` loop paired with `HomeGestureCoordinator` (`LocalHomeGestureCoordinator`) and `NestedScrollConnection`.
-  - Interactive children mark touches during `PointerEventPass.Initial` (`markHomeInteractiveChild(blockSwipes = false)` on app/folder tiles; `blockSwipes = true` on widgets, page indicator, and empty-state buttons).
+  - Interactive children mark touches during `PointerEventPass.Initial` (`markHomeInteractiveChild(blockSwipes = true)` on app/folder tiles, widgets, page indicator, and empty-state buttons; `blockSwipes = false` on the scrollable grid wrapper), while inner grids set `userScrollEnabled = canScrollVertically` and `HorizontalPager` sets `userScrollEnabled = safePages.size > 1` so vertical background swipes work reliably across non-scrolling Home screens.
   - Vertical swipes require clear vertical dominance (`abs(dy) > abs(dx) * 1.5f` and `abs(dy) >= threshold`), ignore active nested scrolling or horizontal pager drags, and fire at most once per gesture.
   - Double-tap fires only on empty space (never on app/folder/widget taps) using `change.uptimeMillis`, and incurs **zero** single-tap delay when `doubleTapAction == HomeGestureAction.NONE`.
 - **Honest Notification Settings Action:**

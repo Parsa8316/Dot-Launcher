@@ -2,6 +2,21 @@
 
 All notable changes to **Dot Launcher** (`com.dotlauncher.app`) are documented in this file.
 
+## [2.0.2] - 2026-12-21 (`versionCode = 9`) — Home Gesture Reliability & Production Release Engineering
+
+### Fixed & Hardened
+- **Home Background Swipe Reliability (Physical Devices):**
+  - Updated `HomeWorkspaceGrid`, `HomeWorkspaceComponents`, `HomeScreen`, and `DotMatrixComponents` so vertical swipes on the empty Home background register reliably while keeping taps, long-presses, widgets, and interactive controls protected (`markHomeInteractiveChild(blockSwipes = true)` on non-swipeable controls; `userScrollEnabled = canScrollVertically` on inner grids; `userScrollEnabled = safePages.size > 1` on `HorizontalPager`), without introducing background services or reducing battery efficiency.
+  - Preserved clear EN/FA notification settings messaging noting Android platform restrictions without adding `AccessibilityService`, `NotificationListenerService`, `EXPAND_STATUS_BAR`, or hidden APIs.
+- **Production Release Version & Signing Pipeline:**
+  - Bumped `versionName` to `"2.0.2"` and `versionCode` to `9` (`applicationId = "com.dotlauncher.app"` unchanged), and synced default backup `appVersion` values in `BackupModels.kt`, `LauncherBackupManager.kt`, and `LauncherViewModel.kt`.
+  - Hardened `.github/workflows/build-debug.yml` release job: validates all four signing secrets (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`), enforces `umask 077` and `chmod 600` on temporary keystore/verification files with guaranteed `trap ... EXIT` cleanup, verifies valid Base64, keystore readability, alias existence, and private key password via non-mutating `keytool` checks, aligns (`zipalign -f -p 4` / `-c -p 4`), signs with `apksigner`, verifies final alignment and public SHA-256 certificate digest, checks `aapt2 dump badging` metadata (package ID, SDK levels, tag match), and publishes **only** `DotLauncher-release-signed.apk` on `v*` GitHub Releases.
+  - Added `android.permission.EXPAND_STATUS_BAR` to the CI merged manifest forbidden-permission audit.
+- **Documentation & Verification:**
+  - Updated `README.md`, `ARCHITECTURE_V2_0.md`, and `BENCHMARKING.md` with v2.0.2 metadata, signing identity & update compatibility guidance (`INSTALL_FAILED_UPDATE_INCOMPATIBLE` and SAF backup warning), and SDK installation/verification commands.
+
+---
+
 ## [2.0.1] - 2026-12-09 (`versionCode = 8`) — Critical Fixes & Engineering Hardening
 
 ### Fixed & Hardened

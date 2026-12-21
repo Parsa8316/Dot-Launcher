@@ -1365,7 +1365,7 @@ class LauncherViewModel(
     }
 
     // Backup & Restore (SAF)
-    suspend fun buildBackupJson(appVersion: String = "2.0.1"): String {
+    suspend fun buildBackupJson(appVersion: String = "2.0.2"): String {
         val snapshot = workspaceRepository?.getSnapshot() ?: _workspace.value
         return LauncherBackupManager.exportToJson(
             preferences = _uiState.value.preferences,
